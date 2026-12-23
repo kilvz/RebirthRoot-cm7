@@ -165,6 +165,7 @@ public class MainActivity extends AppCompatActivity {
             "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
             "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
             "\"$KSUD\" feature save >/dev/null 2>&1\n" +
+            "\"$KSUD\" kazezygisk on 2>&1\n" +
             "\n" +
             "# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n" +
             "if [ -d /data/system/kazezygisk ]; then\n" +
@@ -245,6 +246,7 @@ public class MainActivity extends AppCompatActivity {
                 "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
                 "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
                 "\"$KSUD\" feature save >/dev/null 2>&1\n" +
+                "\"$KSUD\" kazezygisk on 2>&1\n" +
                 "\n" +
                 "# Restore KazeZygisk's own system_file label if it was relabelled manually.\n" +
                 "[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n" +
@@ -609,7 +611,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnHardenManual.setOnClickListener(v -> {
             setHardeningMode("manual");
             runHardeningScript("Manual patch", "HARDEN_DONE",
-                    "Manual SELinux patch applied", HARDEN_SCRIPT, 25_000);
+                    "Manual SELinux patch applied", HARDEN_SCRIPT, 45_000);
         });
         b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
@@ -1614,17 +1616,46 @@ public class MainActivity extends AppCompatActivity {
     private String applyHardeningNow(String mode) {
         try {
             if ("manual".equals(mode)) {
-                return executeRootScript(HARDEN_SCRIPT, 25_000);
+                return executeRootScript(HARDEN_SCRIPT, 45_000);
             }
             File cached = extractSusfsLkmAsset();
             // Best effort: Shizuku pushes the asset while the service is alive;
             // the script also copies the cached file if the service is gone.
             engine.installSusfsLkmBlocking();
             return executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath()),
-                    35_000);
+                    50_000);
         } catch (Throwable t) {
             return "Error: " + t;
         }
+    }
+
+    private String buildKazeZygiskEnsureScript() {
+        return "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
+                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
+                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
+                "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_ENSURE_NO_KSUD; exit 0; fi\n" +
+                "\"$KSUD\" kazezygisk on 2>&1\n" +
+                "echo KAZEZYGISK_ENSURE_DONE\n";
+    }
+
+    private void scheduleKazeZygiskEnsure() {
+        new Thread(() -> {
+            try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+            String out = executeRootScript(buildKazeZygiskEnsureScript(), 45_000);
+            String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
+            if (clean.length() > 400) clean = clean.substring(clean.length() - 400);
+            final String text = clean;
+            main.post(() -> {
+                if (b == null || text.isEmpty()) return;
+                hardeningStatusText = (hardeningStatusText == null ? "" : hardeningStatusText)
+                        + "\nKazeZygisk ensure: " + text;
+                if (hardeningStatusText.length() > 2000) {
+                    hardeningStatusText = hardeningStatusText.substring(
+                            hardeningStatusText.length() - 2000);
+                }
+                renderHardeningCard();
+            });
+        }, "rebirth-zygisk-ensure").start();
     }
 
     private void runSusfsHardening() {
@@ -1775,7 +1806,10 @@ public class MainActivity extends AppCompatActivity {
             setHandoffProgress("Finalizing handoff…");
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
-            if (nowLoaded) engine.retireEngine();
+            if (nowLoaded) {
+                engine.retireEngine();
+                if (hardened) scheduleKazeZygiskEnsure();
+            }
             main.post(() -> {
                 handoffInProgress = false;
                 if (hardeningOut.contains("enforce=Enforcing")) selinuxState = "Enforcing";

@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.10-cm7** (versionCode 323) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.11-cm7** (versionCode 324) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.3>
 
 ## Supported device
@@ -68,13 +68,15 @@ No Shizuku session or KazeSU root grant for RebirthRoot is needed. The default
 is SUSFS; tapping either Hardening hide button remembers that choice for the
 next handoff. KazeSU's `late-load` receives the real manager package so the
 KazeSU app opens automatically. The Home screen's **Hardening** card also lets
-you switch modes later and has separate ADB controls. Both hide modes enable
-KazeSU stealth mode, create the `kazezygisk_hide` KazeSU module, and restore
-SELinux enforcing. SUSFS mode restores `/data/system/kazezygisk` to KazeZygisk's
+you switch modes later and has separate ADB controls. Both hide modes create
+the `kazezygisk_hide` KazeSU module and restore SELinux enforcing. SUSFS mode restores `/data/system/kazezygisk` to KazeZygisk's
 own `system_file` label instead of a generic restorecon label so the monitor
 and daemon keep running. Hardening turns off KazeSU's `avc_spoof` (no audit
 log rewriting) and enables `selinux_hide` (hide KSU SELinux policy/context
-modifications from apps), then saves the feature config. KazeSU stealth mode is
+modifications from apps), then saves the feature config. Hardening and a
+post-handoff repair step also run `ksud kazezygisk on` so the KazeZygisk monitor
+and daemon are restarted if they stopped (Zygisk/Vector remains enabled).
+KazeSU stealth mode is
 explicitly disabled so the KazeSU manager does not show “Not installed”.
 Before loading `kernelsu.ko`, handoff writes RebirthRoot's UID to KazeSU's
 allowlist, so `/system/bin/su` works from RebirthRoot without a prompt even
@@ -82,7 +84,7 @@ after Shizuku is retired; Hardening and root-terminal commands fall back to
 this direct `su` transport.
 
 - **Use SUSFS (patched KazeSU LKM)** — bundles the patched
-  `android14-6.1_susfs_guard_lkm.ko` (KazeSU fork `v1.0.2-cm7.2`, upstream
+  `android14-6.1_susfs_guard_lkm.ko` (KazeSU fork `v1.0.2-cm7.3`, upstream
   `susfs4ksu-for-lkm` create_gate fix #241/#253), disables KazeSU's old
   embedded SUSFS autoload, unloads any old guard LKM, loads the patched build,
   and adds `/data/system/kazezygisk` as a `sus_path`. The module's
@@ -141,7 +143,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.10-cm7 REBIRTH_VERSION_CODE=323 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.11-cm7 REBIRTH_VERSION_CODE=324 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
