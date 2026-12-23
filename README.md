@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.3-cm7** (versionCode 307) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.4-cm7** (versionCode 317) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 
 ## Supported device
 
@@ -63,11 +63,14 @@ Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
 After root is active, the Home screen's **Hardening** card runs root-side
 fixes:
 
-- **Apply stealth fixes** — finds KazeSU's `ksud`, enables KazeSU stealth
-  mode, loads the SUSFS guard LKM for the current KMI, enables auto-load,
-  adds `/data/system/kazezygisk` as a SUSFS hidden path (`sus_path`), persists
-  it in KazeSU's SuSFS config + auto-start module, and prints the status.
-  This removes Duck Detector's KazeZygisk-directory Danger finding.
+- **Apply stealth fixes** — finds KazeSU's `ksud`, disables/removes the
+  SUSFS guard LKM setup (its `sus_path` hook crashes this kernel on
+  `mkdirat`), enables KazeSU stealth mode, relabels
+  `/data/system/kazezygisk` to `u:object_r:keystore_data_file:s0` so
+  untrusted apps cannot `stat()` it, installs a small KazeSU module
+  (`kazezygisk_hide`) whose `service.sh` re-applies the label after boot, and
+  restores SELinux enforcing. This removes Duck Detector's KazeZygisk-directory
+  and SELinux-Permissive Danger findings.
 - **Disable ADB** — turns off USB debugging and wireless debugging, sets
   `persist.sys.usb.config=mtp`, and stops `adbd`. Shizuku stops working until
   ADB is re-enabled, so use this only after root is assigned.
@@ -112,7 +115,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.3-cm7 REBIRTH_VERSION_CODE=307 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.4-cm7 REBIRTH_VERSION_CODE=317 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

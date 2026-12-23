@@ -744,7 +744,7 @@
                             android:id="@+id/hardeningStatus"
                             style="@style/CardBody"
                             android:layout_marginTop="8dp"
-                            android:text="Apply KazeSU stealth and SUSFS path hiding for /data/system/kazezygisk."
+                            android:text="Apply KazeSU stealth, hide /data/system/kazezygisk by SELinux label and restore enforcing."
                             android:textColor="@color/text_primary" />
 
                         <com.google.android.material.button.MaterialButton

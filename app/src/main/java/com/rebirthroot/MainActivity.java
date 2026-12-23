@@ -140,24 +140,54 @@ public class MainActivity extends AppCompatActivity {
     private boolean handoffInProgress;
     private boolean surveyRunning;
     private boolean hardeningBusy;
-    private String hardeningStatusText = "Apply KazeSU stealth and SUSFS path hiding for /data/system/kazezygisk.";
+    private String hardeningStatusText = "Apply KazeSU stealth, hide /data/system/kazezygisk by SELinux label, restore enforcing.";
 
     private static final String HARDEN_SCRIPT =
             "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
             "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
             "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
             "if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n" +
-            "KMI=\"$(uname -r | grep -o 'android[0-9]*' | head -1)-$(uname -r | cut -d. -f1-2)\"\n" +
-            "echo \"ksud=$KSUD kmi=$KMI\"\n" +
+            "echo \"ksud=$KSUD\"\n" +
+            "\n" +
+            "# Undo the v1.4.3 SUSFS setup: its sus_path hook crashes this kernel on mkdirat.\n" +
+            "\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n" +
+            "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n" +
+            "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
+            "\"$KSUD\" susfs module remove >/dev/null 2>&1\n" +
+            "\"$KSUD\" susfs unload >/dev/null 2>&1\n" +
             "\"$KSUD\" stealth enable 2>&1\n" +
-            "\"$KSUD\" susfs load --kmi \"$KMI\" 2>&1\n" +
-            "\"$KSUD\" susfs autoload enable --kmi \"$KMI\" 2>&1\n" +
-            "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
-            "CUR=$(\"$KSUD\" susfs config get sus_paths 2>/dev/null)\n" +
-            "case \";$CUR;\" in *\";/data/system/kazezygisk;\"*) ;; *) \"$KSUD\" susfs config set sus_paths \"${CUR:+$CUR;}/data/system/kazezygisk\" 2>&1 ;; esac\n" +
-            "\"$KSUD\" susfs config set auto_start_enabled true 2>&1\n" +
-            "\"$KSUD\" susfs module install 2>&1\n" +
-            "\"$KSUD\" susfs status 2>&1\n" +
+            "\n" +
+            "# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n" +
+            "if [ -d /data/system/kazezygisk ]; then\n" +
+            "  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n" +
+            "fi\n" +
+            "# Re-apply the label after KazeSU recreates the dir on boot.\n" +
+            "mkdir -p /data/adb/modules/kazezygisk_hide\n" +
+            "cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n" +
+            "id=kazezygisk_hide\n" +
+            "name=KazeZygisk dir relabel\n" +
+            "version=v1\n" +
+            "versionCode=1\n" +
+            "author=RebirthRoot\n" +
+            "description=Relabel /data/system/kazezygisk so untrusted apps cannot stat it\n" +
+            "PROP\n" +
+            "cat > /data/adb/modules/kazezygisk_hide/service.sh <<'SVC'\n" +
+            "#!/system/bin/sh\n" +
+            "i=0\n" +
+            "while [ $i -lt 30 ]; do\n" +
+            "  [ -d /data/system/kazezygisk ] && break\n" +
+            "  sleep 1\n" +
+            "  i=$((i+1))\n" +
+            "done\n" +
+            "chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>/dev/null\n" +
+            "SVC\n" +
+            "chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n" +
+            "chmod 755 /data/adb/modules/kazezygisk_hide/service.sh\n" +
+            "\n" +
+            "# Restore SELinux enforcing (the exploit clears it for the ptrace handoff).\n" +
+            "setenforce 1 2>&1\n" +
+            "echo \"enforce=$(getenforce)\"\n" +
+            "ls -ldZ /data/system/kazezygisk 2>&1\n" +
             "echo HARDEN_DONE\n";
 
     private static final String ADB_OFF_SCRIPT =
