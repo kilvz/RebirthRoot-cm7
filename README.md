@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.6-cm7** (versionCode 319) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.7-cm7** (versionCode 320) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.2>
 
 ## Supported device
@@ -61,13 +61,18 @@ Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
 
 ### Hardening card
 
-On **Assign root**, RebirthRoot automatically applies KazeSU stealth plus the
-selected hide method **before** retiring the Shizuku engine, so no Shizuku
-session or KazeSU root grant for RebirthRoot is needed. The default is SUSFS;
-tapping either Hardening hide button remembers that choice for the next
-handoff. The Home screen's **Hardening** card also lets you switch modes later
-and has separate ADB controls. Both hide modes enable KazeSU stealth mode,
-create the `kazezygisk_hide` KazeSU module, and restore SELinux enforcing.
+On **Assign root**, RebirthRoot shows live stage progress and automatically
+applies KazeSU stealth plus the selected hide method **after** KazeSU late-load
+finishes and restarts the manager, but **before** retiring the Shizuku engine.
+No Shizuku session or KazeSU root grant for RebirthRoot is needed. The default
+is SUSFS; tapping either Hardening hide button remembers that choice for the
+next handoff. KazeSU's `late-load` receives the real manager package so the
+KazeSU app opens automatically. The Home screen's **Hardening** card also lets
+you switch modes later and has separate ADB controls. Both hide modes enable
+KazeSU stealth mode, create the `kazezygisk_hide` KazeSU module, and restore
+SELinux enforcing. SUSFS mode restores `/data/system/kazezygisk` to KazeZygisk's
+own `system_file` label instead of a generic restorecon label so the monitor
+and daemon keep running.
 
 - **Use SUSFS (patched KazeSU LKM)** — bundles the patched
   `android14-6.1_susfs_guard_lkm.ko` (KazeSU fork `v1.0.2-cm7.2`, upstream
@@ -129,7 +134,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.6-cm7 REBIRTH_VERSION_CODE=319 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.7-cm7 REBIRTH_VERSION_CODE=320 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

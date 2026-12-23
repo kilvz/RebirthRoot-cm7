@@ -141,6 +141,7 @@ public class MainActivity extends AppCompatActivity {
     };
     private boolean reducingLoad;
     private boolean handoffInProgress;
+    private String handoffProgressText = "";
     private boolean surveyRunning;
     private boolean hardeningBusy;
     private String hardeningMode = "susfs";
@@ -237,8 +238,8 @@ public class MainActivity extends AppCompatActivity {
                 "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
                 "\"$KSUD\" stealth enable 2>&1\n" +
                 "\n" +
-                "# Restore the normal dir label if it was previously relabelled manually.\n" +
-                "[ -d /data/system/kazezygisk ] && restorecon /data/system/kazezygisk 2>&1\n" +
+                "# Restore KazeZygisk's own system_file label if it was relabelled manually.\n" +
+                "[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n" +
                 "\n" +
                 "# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n" +
                 "rm -rf /data/adb/modules/kazezygisk_hide\n" +
@@ -1463,7 +1464,9 @@ public class MainActivity extends AppCompatActivity {
         boolean canAssign = false;
         if (handoffInProgress) {
             status = "Assigning root…";
-            detail = "Running the SU-manager handoff for " + label + ".";
+            detail = handoffProgressText.isEmpty()
+                    ? "Running the SU-manager handoff for " + label + "."
+                    : handoffProgressText;
         } else if (pkg == null) {
             status = "No SU manager installed";
             detail = "Select an installed manager in the SU manager card.";
@@ -1613,6 +1616,29 @@ public class MainActivity extends AppCompatActivity {
         }, "rebirth-hardening").start();
     }
 
+    private void setHandoffProgress(String text) {
+        handoffProgressText = text;
+        main.post(() -> {
+            if (b != null && handoffInProgress) {
+                b.handoffStatus.setText("Assigning root…");
+                b.handoffDetail.setText(text);
+            }
+        });
+    }
+
+    private String runHandoffScript(String script, int timeoutMs) {
+        String out = "";
+        for (int attempt = 0; attempt < 3; attempt++) {
+            out = SuManagerSupport.runRootScript(script, timeoutMs);
+            if (out != null && !out.trim().isEmpty()
+                    && !out.contains("REBIRTH_SU_CLIENT_ERROR")) {
+                return out;
+            }
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+        }
+        return out == null ? "" : out;
+    }
+
     private void assignRootToManager() {
         if (handoffInProgress) return;
         final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
@@ -1629,6 +1655,7 @@ public class MainActivity extends AppCompatActivity {
         if (engine.isKernelSuLoaded()) return;
         final String label = SuManagerSupport.packageLabel(pkg);
         handoffInProgress = true;
+        handoffProgressText = "Installing helper and patched LKM assets…";
         renderHandoffCard();
 
         new Thread(() -> {
@@ -1640,26 +1667,25 @@ public class MainActivity extends AppCompatActivity {
                 if (!engine.installSuHelperBlocking()) {
                     result = "REBIRTH_SU_HELPER_FAILED\n";
                 } else {
-                    // Best effort: the handoff loads this patched kernelsu.ko
-                    // when no module is loaded yet; late-load remains the fallback.
                     // Push both LKMs while Shizuku is still connected so later
                     // Hardening button taps never need Shizuku or an app su grant.
                     engine.installKernelsuLkmBlocking();
                     engine.installSusfsLkmBlocking();
-                    String script = SuManagerSupport.buildLoadScript(pkg);
-                    for (int attempt = 0; attempt < 3; attempt++) {
-                        result = SuManagerSupport.runRootScript(script, 30_000);
-                        if (result.contains("REBIRTH_SU_LOADED")
-                                || result.contains("REBIRTH_SU_NO_LIB")
-                                || result.contains("REBIRTH_SU_HELPER_FAILED")
-                                || result.contains("__REBIRTH_SU_END__")) break;
-                        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+                    setHandoffProgress("Loading patched kernelsu.ko…");
+                    result += runHandoffScript(
+                            SuManagerSupport.buildPreloadKernelsuScript(pkg), 15_000);
+                    if (!result.contains("REBIRTH_SU_NO_LIB")) {
+                        setHandoffProgress("Starting KazeSU late-load & manager…");
+                        result += runHandoffScript(
+                                SuManagerSupport.buildLateLoadScript(pkg), 45_000);
                     }
                 }
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
                 loaded = result.contains("REBIRTH_SU_LOADED");
                 if (loaded && allowShell) {
                     for (int attempt = 0; attempt < 20; attempt++) {
+                        setHandoffProgress("Waiting for KazeSU su shell… ("
+                                + (attempt + 1) + "/20)");
                         suResult = engine.runSuCommandBlocking("setenforce 0; getenforce; id");
                         if (suResult.contains("uid=0")) break;
                         try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
@@ -1669,8 +1695,10 @@ public class MainActivity extends AppCompatActivity {
                 }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
                 if (loaded) {
-                    // Apply stealth + selected hide mode now, while both the
-                    // Shizuku service and the in-memory root listener still work.
+                    // Apply stealth + selected hide mode after late-load finished
+                    // restarting the manager, so we do not race KazeZygisk setup.
+                    setHandoffProgress("Applying " + ("manual".equals(hardeningMode)
+                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)") + "…");
                     String hardeningOut = applyHardeningNow(hardeningMode);
                     hardeningResult = hardeningOut;
                     result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
@@ -1686,6 +1714,7 @@ public class MainActivity extends AppCompatActivity {
             final boolean shellOk = su != null && su.contains("uid=0");
             final boolean hardened = hardeningOut.contains("SUSFS_HARDEN_DONE")
                     || hardeningOut.contains("HARDEN_DONE");
+            setHandoffProgress("Finalizing handoff…");
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) engine.retireEngine();
