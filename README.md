@@ -76,7 +76,6 @@ Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
 | `exploit-base/` | Zero-parameter 143204 template copy, built in CI so the port keeps compiling |
 | `native/rebirth_su.c` | Helper for KernelSU-compatible allow-list / feature config during hand-off |
 | `docs/` | Icon and screenshots |
-| `.github/workflows/core.yml` | CI: builds engines, builds/validates the APK, publishes releases on `v*` tags |
 
 ## Build
 
@@ -99,23 +98,11 @@ REBIRTH_VERSION_NAME=v1.4.2-cm7 REBIRTH_VERSION_CODE=297 ./gradlew :app:assemble
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
 and `REBIRTH_VERSION_CODE` override the version.
 
-### CI
+## Releases
 
-`.github/workflows/core.yml` runs on pushes/PRs to `main`, `workflow_dispatch`,
-and `v*` tags:
-
-1. **engine** — builds `exploit/` (CM7 143204), `exploit-143466/` (CM7 143466)
-   and `exploit-base/` with NDK r28c, verifies the binaries and uploads them
-   with their `kernel_params.h`.
-2. **apk** — stages both CM7 engines into assets, builds the release APK, and
-   asserts the packaged engines are byte-identical to the freshly built ones.
-3. **release** — on `v*` tags only, publishes `RebirthRoot-cm7.apk`,
-   `pwn_stage-cm7`, `pwn_stage-143466-cm7`, both `kernel_params` headers and
-   `sha256sums.txt`.
-
-```sh
-git tag v1.5-cm7 && git push origin v1.5-cm7   # build and publish a release
-```
+Release assets: `RebirthRoot-cm7.apk`, `pwn_stage-cm7` (143204),
+`pwn_stage-143466-cm7`, `kernel_params-143466-cm7.h`, `kernel_params-cm7.h` and
+`probe_tracefs-cm7`.
 
 ## Technical notes for the CM7 ports
 
