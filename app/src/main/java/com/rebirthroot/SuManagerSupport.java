@@ -113,10 +113,10 @@ final class SuManagerSupport {
         s.append("chmod 755 \"$H\" 2>/dev/null\n");
         // Write allowlist + feature config before loading the module so the
         // kernel's init-time loader sees RebirthRoot as an allowed root app,
-        // su_compat enabled, and avc_spoof/selinux_hide off.
+        // su_compat + selinux_hide enabled, and avc_spoof off.
         s.append("\"$H\" allowlist-add com.rebirthroot ").append(appUid).append(" >/dev/null 2>&1\n");
         s.append("\"$H\" feature-set 0 1 >/dev/null 2>&1\n");
-        s.append("\"$H\" feature-set 4 0 >/dev/null 2>&1\n");
+        s.append("\"$H\" feature-set 4 1 >/dev/null 2>&1\n");
         s.append("\"$H\" feature-set 10003 0 >/dev/null 2>&1\n");
         s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
                 .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");

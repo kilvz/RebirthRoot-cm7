@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity {
             "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
             "\"$KSUD\" stealth disable 2>&1\n" +
             "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
-            "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
+            "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
             "\"$KSUD\" feature save >/dev/null 2>&1\n" +
             "\n" +
             "# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n" +
@@ -243,7 +243,7 @@ public class MainActivity extends AppCompatActivity {
                 "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
                 "\"$KSUD\" stealth disable 2>&1\n" +
                 "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
-                "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
+                "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
                 "\"$KSUD\" feature save >/dev/null 2>&1\n" +
                 "\n" +
                 "# Restore KazeZygisk's own system_file label if it was relabelled manually.\n" +
