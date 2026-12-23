@@ -143,7 +143,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean handoffInProgress;
     private boolean surveyRunning;
     private boolean hardeningBusy;
-    private String hardeningStatusText = "Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restoring enforcing.";
+    private String hardeningMode = "susfs";
+    private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
     private static final String HARDEN_SCRIPT =
             "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
@@ -333,6 +334,8 @@ public class MainActivity extends AppCompatActivity {
         });
 
         prefs = getSharedPreferences("rebirth", MODE_PRIVATE);
+        hardeningMode = prefs.getString("hardening_mode", "susfs");
+        if (!"manual".equals(hardeningMode)) hardeningMode = "susfs";
         long failedBootWall = prefs.getLong("failed_boot_wall", Long.MIN_VALUE);
         if (failedBootWall != Long.MIN_VALUE) {
             long nowBootWall = System.currentTimeMillis() - SystemClock.elapsedRealtime();
@@ -594,9 +597,11 @@ public class MainActivity extends AppCompatActivity {
         b.btnCopyLogs.setOnClickListener(v -> copyTerminalLog());
         b.btnUnrootReboot.setOnClickListener(v -> confirmUnrootAndReboot());
         b.btnHardenApply.setOnClickListener(v -> runSusfsHardening());
-        b.btnHardenManual.setOnClickListener(v ->
-                runHardeningScript("Manual patch", "HARDEN_DONE",
-                        "Manual SELinux patch applied", HARDEN_SCRIPT, 25_000));
+        b.btnHardenManual.setOnClickListener(v -> {
+            setHardeningMode("manual");
+            runHardeningScript("Manual patch", "HARDEN_DONE",
+                    "Manual SELinux patch applied", HARDEN_SCRIPT, 25_000);
+        });
         b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
         b.btnHardenEnableAdb.setOnClickListener(v -> runHardeningScript("Enable ADB",
@@ -1549,26 +1554,45 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void setHardeningMode(String mode) {
+        hardeningMode = "manual".equals(mode) ? "manual" : "susfs";
+        if (prefs != null) {
+            prefs.edit().putString("hardening_mode", hardeningMode).apply();
+        }
+    }
+
+    /**
+     * Runs the selected hide mode with whichever root transport is alive.
+     * Used both automatically during handoff (before Shizuku service is
+     * retired) and by the Hardening card buttons.
+     */
+    private String applyHardeningNow(String mode) {
+        try {
+            if ("manual".equals(mode)) {
+                return executeRootScript(HARDEN_SCRIPT, 25_000);
+            }
+            File cached = extractSusfsLkmAsset();
+            // Best effort: Shizuku pushes the asset while the service is alive;
+            // the script also copies the cached file if the service is gone.
+            engine.installSusfsLkmBlocking();
+            return executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath()),
+                    35_000);
+        } catch (Throwable t) {
+            return "Error: " + t;
+        }
+    }
+
     private void runSusfsHardening() {
         if (hardeningBusy) return;
         if (!rootDetected) {
             Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
             return;
         }
+        setHardeningMode("susfs");
         hardeningBusy = true;
         renderHardeningCard();
         new Thread(() -> {
-            String out;
-            try {
-                File cached = extractSusfsLkmAsset();
-                // Prefer the Shizuku shell service; the root script also falls
-                // back to copying the cached asset if the service is gone.
-                engine.installSusfsLkmBlocking();
-                out = executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath()),
-                        35_000);
-            } catch (Throwable t) {
-                out = "Error: " + t;
-            }
+            String out = applyHardeningNow("susfs");
             finishHardening("SUSFS hardening", "SUSFS_HARDEN_DONE",
                     "SUSFS hardening applied", out);
         }, "rebirth-hardening-susfs").start();
@@ -1610,6 +1634,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             String result = "";
             String suResult = "";
+            String hardeningResult = "";
             boolean loaded = false;
             try {
                 if (!engine.installSuHelperBlocking()) {
@@ -1617,7 +1642,10 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     // Best effort: the handoff loads this patched kernelsu.ko
                     // when no module is loaded yet; late-load remains the fallback.
+                    // Push both LKMs while Shizuku is still connected so later
+                    // Hardening button taps never need Shizuku or an app su grant.
                     engine.installKernelsuLkmBlocking();
+                    engine.installSusfsLkmBlocking();
                     String script = SuManagerSupport.buildLoadScript(pkg);
                     for (int attempt = 0; attempt < 3; attempt++) {
                         result = SuManagerSupport.runRootScript(script, 30_000);
@@ -1640,20 +1668,38 @@ public class MainActivity extends AppCompatActivity {
                     suResult = engine.runSuCommandBlocking("id");
                 }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
+                if (loaded) {
+                    // Apply stealth + selected hide mode now, while both the
+                    // Shizuku service and the in-memory root listener still work.
+                    String hardeningOut = applyHardeningNow(hardeningMode);
+                    hardeningResult = hardeningOut;
+                    result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
+                            + hardeningOut;
+                }
             } catch (Throwable t) {
                 result = result + "\nREBIRTH_SU_ERROR: " + t;
             }
             final String out = result;
             final String su = suResult;
+            final String hardeningOut = hardeningResult;
             final boolean nowLoaded = loaded;
             final boolean shellOk = su != null && su.contains("uid=0");
+            final boolean hardened = hardeningOut.contains("SUSFS_HARDEN_DONE")
+                    || hardeningOut.contains("HARDEN_DONE");
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) engine.retireEngine();
             main.post(() -> {
                 handoffInProgress = false;
-                if (su.contains("Permissive")) selinuxState = "Permissive";
+                if (hardeningOut.contains("enforce=Enforcing")) selinuxState = "Enforcing";
+                else if (hardeningOut.contains("enforce=Permissive")) selinuxState = "Permissive";
+                else if (su.contains("Permissive")) selinuxState = "Permissive";
                 else if (su.contains("Enforcing")) selinuxState = "Enforcing";
+                if (!hardeningOut.trim().isEmpty()) {
+                    String clean = hardeningOut.replace("__REBIRTH_SU_END__", "").trim();
+                    if (clean.length() > 1500) clean = clean.substring(clean.length() - 1500);
+                    hardeningStatusText = clean;
+                }
                 String toast;
                 if (out.contains("REBIRTH_SU_HELPER_FAILED")) {
                     toast = "Handoff failed: SU helper install failed";
@@ -1662,12 +1708,14 @@ public class MainActivity extends AppCompatActivity {
                 } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
                 } else if (shellOk) {
-                    toast = "Root assigned to " + label;
+                    toast = "Root assigned to " + label
+                            + (hardened ? " + hardening applied" : " — hardening failed");
                 } else {
                     toast = label + " loaded — grant root to RebirthRoot in the manager";
                 }
                 Toast.makeText(this, toast, Toast.LENGTH_LONG).show();
                 requestRootStatusProbe();
+                renderHardeningCard();
                 renderAll();
             });
         }, "rebirth-manual-handoff").start();
