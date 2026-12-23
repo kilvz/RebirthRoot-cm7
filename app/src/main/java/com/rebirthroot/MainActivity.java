@@ -160,7 +160,8 @@ public class MainActivity extends AppCompatActivity {
             "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
             "\"$KSUD\" susfs module remove >/dev/null 2>&1\n" +
             "\"$KSUD\" susfs unload >/dev/null 2>&1\n" +
-            "\"$KSUD\" stealth enable 2>&1\n" +
+            "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
+            "\"$KSUD\" stealth disable 2>&1\n" +
             "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
             "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
             "\"$KSUD\" feature save >/dev/null 2>&1\n" +
@@ -239,7 +240,8 @@ public class MainActivity extends AppCompatActivity {
                 "done\n" +
                 "\"$KSUD\" susfs status 2>&1\n" +
                 "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
-                "\"$KSUD\" stealth enable 2>&1\n" +
+                "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
+                "\"$KSUD\" stealth disable 2>&1\n" +
                 "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
                 "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
                 "\"$KSUD\" feature save >/dev/null 2>&1\n" +
@@ -1527,17 +1529,51 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
+    private static boolean rootScriptFailed(String out) {
+        if (out == null || out.trim().isEmpty()) return true;
+        return out.contains("REBIRTH_SU_CLIENT_ERROR")
+                || out.contains("SU_ERROR:")
+                || out.contains("SU_TIMEOUT")
+                || out.contains("engine service not connected");
+    }
+
+    /**
+     * Run a root script from the app process via /system/bin/su. The handoff
+     * adds com.rebirthroot to KazeSU's allowlist before loading kernelsu.ko, so
+     * this does not prompt for a root grant and works after Shizuku retires.
+     */
+    private String runSuDirect(String script, int timeoutMs) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/su", "-c", script)
+                    .redirectErrorStream(true).start();
+            if (!p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                return "SU_TIMEOUT";
+            }
+            try (InputStream in = p.getInputStream()) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = in.read(buffer)) > 0) out.write(buffer, 0, count);
+                return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (Throwable t) {
+            return "SU_ERROR: " + t;
+        }
+    }
+
     private String executeRootScript(String script, int timeoutMs) {
-        String out;
+        String out = null;
         try {
             out = SuManagerSupport.runRootScript(script, timeoutMs);
-            if (out == null || out.trim().isEmpty()
-                    || out.contains("REBIRTH_SU_CLIENT_ERROR")) {
+            if (rootScriptFailed(out)) {
                 String alt = engine.runSuCommandBlocking(script);
-                if (alt != null && !alt.startsWith("SU_ERROR")
-                        && !alt.startsWith("SU_TIMEOUT")) {
-                    out = alt;
-                }
+                if (!rootScriptFailed(alt)) out = alt;
+            }
+            if (rootScriptFailed(out)) {
+                String alt = runSuDirect(script, timeoutMs);
+                if (!rootScriptFailed(alt)) out = alt;
             }
         } catch (Throwable t) {
             out = "Error: " + t;
@@ -1679,7 +1715,8 @@ public class MainActivity extends AppCompatActivity {
                     engine.installSusfsLkmBlocking();
                     setHandoffProgress("Loading patched kernelsu.ko…");
                     result += runHandoffScript(
-                            SuManagerSupport.buildPreloadKernelsuScript(pkg), 15_000);
+                            SuManagerSupport.buildPreloadKernelsuScript(
+                                    pkg, android.os.Process.myUid()), 15_000);
                     if (!result.contains("REBIRTH_SU_NO_LIB")) {
                         setHandoffProgress("Starting KazeSU late-load & manager…");
                         result += runHandoffScript(
@@ -1687,12 +1724,18 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
-                loaded = result.contains("REBIRTH_SU_LOADED");
+                loaded = result.contains("REBIRTH_SU_LOADED")
+                        || result.contains("REBIRTH_SU_PATCHED_RC=0")
+                        || result.contains("REBIRTH_SU_ALREADY_LOADED");
                 if (!loaded) {
-                    // Root-listener script output can be lost; confirm through the
-                    // Shizuku shell that the module is actually loaded.
-                    String check = engine.runShellCommandBlocking(
-                            "grep -q '^kernelsu ' /proc/modules && echo REBIRTH_KSU_PRESENT");
+                    loaded = engine.checkKernelSuLoadedBlocking();
+                }
+                if (!loaded) {
+                    // Root-listener script output can be lost; confirm through
+                    // any live root transport.
+                    String check = executeRootScript(
+                            "grep -q '^kernelsu ' /proc/modules && echo REBIRTH_KSU_PRESENT",
+                            5_000);
                     if (check != null && check.contains("REBIRTH_KSU_PRESENT")) {
                         loaded = true;
                     }
@@ -2031,7 +2074,10 @@ public class MainActivity extends AppCompatActivity {
     private String runViaSu(String cmd) {
         setRootTerminalTransport("su");
         String raw = engine.runSuCommandBlocking(cmd);
-        if (raw == null) return "SU_ERROR: no response";
+        if (raw == null || raw.startsWith("SU_ERROR") || raw.startsWith("SU_TIMEOUT")
+                || raw.contains("engine service not connected")) {
+            return runSuDirect(cmd, 8000);
+        }
         if (!raw.startsWith("SU_RC=")) return raw;
         int newline = raw.indexOf('\n');
         String rc = newline < 0 ? raw.substring(6) : raw.substring(6, newline);

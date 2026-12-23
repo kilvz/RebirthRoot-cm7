@@ -107,8 +107,17 @@ final class SuManagerSupport {
      * is loaded yet. Gated to android14-6.1 so other profiles keep using the
      * manager's embedded module.
      */
-    static String buildPreloadKernelsuScript(String selectedPackage) {
+    static String buildPreloadKernelsuScript(String selectedPackage, int appUid) {
         StringBuilder s = new StringBuilder();
+        s.append("H=").append(EngineManager.SU_HELPER_PATH).append('\n');
+        s.append("chmod 755 \"$H\" 2>/dev/null\n");
+        // Write allowlist + feature config before loading the module so the
+        // kernel's init-time loader sees RebirthRoot as an allowed root app,
+        // su_compat enabled, and avc_spoof/selinux_hide off.
+        s.append("\"$H\" allowlist-add com.rebirthroot ").append(appUid).append(" >/dev/null 2>&1\n");
+        s.append("\"$H\" feature-set 0 1 >/dev/null 2>&1\n");
+        s.append("\"$H\" feature-set 4 0 >/dev/null 2>&1\n");
+        s.append("\"$H\" feature-set 10003 0 >/dev/null 2>&1\n");
         s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
                 .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");

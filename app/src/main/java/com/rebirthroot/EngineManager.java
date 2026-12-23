@@ -627,6 +627,18 @@ public final class EngineManager {
     }
 
     public boolean isKernelSuLoaded() { return ksuLoaded; }
+
+    public boolean checkKernelSuLoadedBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            boolean now = current.isKernelSuLoaded();
+            ksuLoaded = now;
+            return now;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
     public boolean isPwnStageAlive() {
         IRebirthService current = service;
         if (current == null) return false;
