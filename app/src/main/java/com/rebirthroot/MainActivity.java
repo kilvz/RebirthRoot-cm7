@@ -161,6 +161,9 @@ public class MainActivity extends AppCompatActivity {
             "\"$KSUD\" susfs module remove >/dev/null 2>&1\n" +
             "\"$KSUD\" susfs unload >/dev/null 2>&1\n" +
             "\"$KSUD\" stealth enable 2>&1\n" +
+            "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
+            "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
+            "\"$KSUD\" feature save >/dev/null 2>&1\n" +
             "\n" +
             "# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n" +
             "if [ -d /data/system/kazezygisk ]; then\n" +
@@ -237,6 +240,9 @@ public class MainActivity extends AppCompatActivity {
                 "\"$KSUD\" susfs status 2>&1\n" +
                 "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
                 "\"$KSUD\" stealth enable 2>&1\n" +
+                "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
+                "\"$KSUD\" feature set selinux_hide 0 2>&1\n" +
+                "\"$KSUD\" feature save >/dev/null 2>&1\n" +
                 "\n" +
                 "# Restore KazeZygisk's own system_file label if it was relabelled manually.\n" +
                 "[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n" +
@@ -1682,6 +1688,15 @@ public class MainActivity extends AppCompatActivity {
                 }
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
                 loaded = result.contains("REBIRTH_SU_LOADED");
+                if (!loaded) {
+                    // Root-listener script output can be lost; confirm through the
+                    // Shizuku shell that the module is actually loaded.
+                    String check = engine.runShellCommandBlocking(
+                            "grep -q '^kernelsu ' /proc/modules && echo REBIRTH_KSU_PRESENT");
+                    if (check != null && check.contains("REBIRTH_KSU_PRESENT")) {
+                        loaded = true;
+                    }
+                }
                 if (loaded && allowShell) {
                     for (int attempt = 0; attempt < 20; attempt++) {
                         setHandoffProgress("Waiting for KazeSU su shell… ("
