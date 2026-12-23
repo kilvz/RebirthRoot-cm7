@@ -14,6 +14,8 @@ final class DeviceProfile {
             "5.10.252-android12-9-00029-g6315c5776365-ab15925896";
     static final String TETRIS_KERNEL =
             "6.1.162-android14-11-g65896c4edca1-ab15242664";
+    static final String CM7_KERNEL =
+            "6.1.157-android14-11-ga8b0b542991e-ab15601211";
 
     static final DeviceProfile PONG = new DeviceProfile(
             "pong-b41-261014-1615",
@@ -34,6 +36,16 @@ final class DeviceProfile {
             "profiles/tetris-b41-261028-1606/pwn_stage",
             null,
             false);
+
+    static final DeviceProfile CM7 = new DeviceProfile(
+            "cm7-16.3.0.165",
+            "TECNO Camon 40 Pro 5G — CM7",
+            "TECNO-CM7",
+            "CM7-16.3.0.165SP07(OP006PF001AZ)",
+            CM7_KERNEL,
+            "profiles/cm7-16.3.0.165/pwn_stage",
+            null,
+            true);
 
     final String id;
     final String label;
@@ -62,6 +74,7 @@ final class DeviceProfile {
         String kernel = System.getProperty("os.version", "");
         if (PONG_KERNEL.equals(kernel) && matchesDevice("Pong")) return PONG;
         if (TETRIS_KERNEL.equals(kernel) && matchesDevice("Tetris")) return TETRIS;
+        if (CM7_KERNEL.equals(kernel) && matchesDevice("TECNO-CM7")) return CM7;
         return null;
     }
 
