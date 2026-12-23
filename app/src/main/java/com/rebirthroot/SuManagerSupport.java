@@ -124,7 +124,7 @@ final class SuManagerSupport {
         s.append("    echo REBIRTH_SU_ALREADY_LOADED\n");
         s.append("  else\n");
         s.append("    PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
-        s.append("    if [ -s \"$PATCHED\" ]; then\n");
+        s.append("    if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
         s.append("      if [ -n \"$ALLOW\" ]; then\n");
         s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
         s.append("      else\n");
