@@ -53,6 +53,9 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.rebirthroot.databinding.ActivityMainBinding;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -140,7 +143,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean handoffInProgress;
     private boolean surveyRunning;
     private boolean hardeningBusy;
-    private String hardeningStatusText = "Apply KazeSU stealth, hide /data/system/kazezygisk by SELinux label, restore enforcing.";
+    private String hardeningStatusText = "Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restoring enforcing.";
 
     private static final String HARDEN_SCRIPT =
             "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
@@ -149,7 +152,7 @@ public class MainActivity extends AppCompatActivity {
             "if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n" +
             "echo \"ksud=$KSUD\"\n" +
             "\n" +
-            "# Undo the v1.4.3 SUSFS setup: its sus_path hook crashes this kernel on mkdirat.\n" +
+            "# Manual mode: stop SUSFS and its sus_path hook, then hide by SELinux label.\n" +
             "\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n" +
             "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n" +
             "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
@@ -163,6 +166,9 @@ public class MainActivity extends AppCompatActivity {
             "fi\n" +
             "# Re-apply the label after KazeSU recreates the dir on boot.\n" +
             "mkdir -p /data/adb/modules/kazezygisk_hide\n" +
+            "rm -f /data/adb/modules/kazezygisk_hide/post-fs-data.sh \\\n" +
+            "  /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko \\\n" +
+            "  /data/adb/modules/kazezygisk_hide/load.log\n" +
             "cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n" +
             "id=kazezygisk_hide\n" +
             "name=KazeZygisk dir relabel\n" +
@@ -189,6 +195,92 @@ public class MainActivity extends AppCompatActivity {
             "echo \"enforce=$(getenforce)\"\n" +
             "ls -ldZ /data/system/kazezygisk 2>&1\n" +
             "echo HARDEN_DONE\n";
+
+    private static String buildSusfsHardenScript(String cacheLkmPath) {
+        String quotedCache = cacheLkmPath == null ? "" : cacheLkmPath.replace("'", "'\\''");
+        return "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
+                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
+                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
+                "if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n" +
+                "echo \"ksud=$KSUD\"\n" +
+                "LKM=" + EngineManager.SUSFS_LKM_PATH + "\n" +
+                "if [ ! -s \"$LKM\" ]; then\n" +
+                "  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n" +
+                "  cp '" + quotedCache + "' \"$LKM\" 2>&1\n" +
+                "  chmod 644 \"$LKM\" 2>/dev/null\n" +
+                "fi\n" +
+                "if [ ! -s \"$LKM\" ]; then\n" +
+                "  echo 'SUSFS_HARDEN: patched LKM missing'\n" +
+                "  echo SUSFS_HARDEN_DONE\n" +
+                "  exit 0\n" +
+                "fi\n" +
+                "echo \"lkm_sha256=$(sha256sum \"$LKM\" 2>/dev/null | cut -d' ' -f1)\"\n" +
+                "\n" +
+                "# SUSFS mode: load the bundled guard LKM with create_gate ABI fix.\n" +
+                "# Keep KazeSU's old embedded autoload/module from loading the crashing build.\n" +
+                "\"$KSUD\" susfs autoload disable 2>&1\n" +
+                "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n" +
+                "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
+                "\"$KSUD\" susfs module remove 2>&1\n" +
+                "if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n" +
+                "  \"$KSUD\" susfs unload 2>&1\n" +
+                "fi\n" +
+                "\"$KSUD\" insmod \"$LKM\" 2>&1\n" +
+                "i=0\n" +
+                "while [ $i -lt 25 ]; do\n" +
+                "  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n" +
+                "  sleep 0.2\n" +
+                "  i=$((i+1))\n" +
+                "done\n" +
+                "\"$KSUD\" susfs status 2>&1\n" +
+                "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
+                "\"$KSUD\" stealth enable 2>&1\n" +
+                "\n" +
+                "# Restore the normal dir label if it was previously relabelled manually.\n" +
+                "[ -d /data/system/kazezygisk ] && restorecon /data/system/kazezygisk 2>&1\n" +
+                "\n" +
+                "# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n" +
+                "rm -rf /data/adb/modules/kazezygisk_hide\n" +
+                "mkdir -p /data/adb/modules/kazezygisk_hide\n" +
+                "cp \"$LKM\" /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n" +
+                "chmod 644 /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n" +
+                "cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n" +
+                "id=kazezygisk_hide\n" +
+                "name=KazeZygisk SUSFS hide\n" +
+                "version=v2\n" +
+                "versionCode=2\n" +
+                "author=RebirthRoot\n" +
+                "description=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\n" +
+                "PROP\n" +
+                "cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n" +
+                "#!/system/bin/sh\n" +
+                "LOG=/data/adb/modules/kazezygisk_hide/load.log\n" +
+                "KSUD=/data/adb/ksu/bin/ksud\n" +
+                "[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n" +
+                "[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
+                "[ -z \"$KSUD\" ] && exit 0\n" +
+                "\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n" +
+                "# Replace any auto-loaded guard LKM with the patched build before sus_path is used.\n" +
+                "if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n" +
+                "  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\n" +
+                "fi\n" +
+                "\"$KSUD\" insmod /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko >> \"$LOG\" 2>&1\n" +
+                "i=0\n" +
+                "while [ $i -lt 25 ]; do\n" +
+                "  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n" +
+                "  sleep 0.2\n" +
+                "  i=$((i+1))\n" +
+                "done\n" +
+                "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\n" +
+                "SVC\n" +
+                "chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n" +
+                "chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n" +
+                "\n" +
+                "setenforce 1 2>&1\n" +
+                "echo \"enforce=$(getenforce)\"\n" +
+                "ls -ldZ /data/system/kazezygisk 2>&1\n" +
+                "echo SUSFS_HARDEN_DONE\n";
+    }
 
     private static final String ADB_OFF_SCRIPT =
             "settings put global adb_enabled 0\n" +
@@ -501,9 +593,14 @@ public class MainActivity extends AppCompatActivity {
         });
         b.btnCopyLogs.setOnClickListener(v -> copyTerminalLog());
         b.btnUnrootReboot.setOnClickListener(v -> confirmUnrootAndReboot());
-        b.btnHardenApply.setOnClickListener(v -> runHardening("Hardening", HARDEN_SCRIPT));
-        b.btnHardenDisableAdb.setOnClickListener(v -> runHardening("Disable ADB", ADB_OFF_SCRIPT));
-        b.btnHardenEnableAdb.setOnClickListener(v -> runHardening("Enable ADB", ADB_ON_SCRIPT));
+        b.btnHardenApply.setOnClickListener(v -> runSusfsHardening());
+        b.btnHardenManual.setOnClickListener(v ->
+                runHardeningScript("Manual patch", "HARDEN_DONE",
+                        "Manual SELinux patch applied", HARDEN_SCRIPT, 25_000));
+        b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
+                "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
+        b.btnHardenEnableAdb.setOnClickListener(v -> runHardeningScript("Enable ADB",
+                "ADB_ON_DONE", "ADB enabled", ADB_ON_SCRIPT, 25_000));
         b.headerGithub.setOnClickListener(v -> openUrl(REPO_URL));
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
@@ -1393,6 +1490,7 @@ public class MainActivity extends AppCompatActivity {
         if (b == null) return;
         boolean enabled = rootDetected && !hardeningBusy;
         b.btnHardenApply.setEnabled(enabled);
+        b.btnHardenManual.setEnabled(enabled);
         b.btnHardenDisableAdb.setEnabled(enabled);
         b.btnHardenEnableAdb.setEnabled(enabled);
         if (hardeningBusy) {
@@ -1404,7 +1502,54 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void runHardening(String label, String script) {
+    private File extractSusfsLkmAsset() throws Exception {
+        File out = new File(getCacheDir(), EngineManager.SUSFS_LKM_ASSET);
+        try (InputStream in = getAssets().open(EngineManager.SUSFS_LKM_ASSET);
+             FileOutputStream os = new FileOutputStream(out)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) os.write(buffer, 0, read);
+        }
+        return out;
+    }
+
+    private String executeRootScript(String script, int timeoutMs) {
+        String out;
+        try {
+            out = SuManagerSupport.runRootScript(script, timeoutMs);
+            if (out == null || out.trim().isEmpty()
+                    || out.contains("REBIRTH_SU_CLIENT_ERROR")) {
+                String alt = engine.runSuCommandBlocking(script);
+                if (alt != null && !alt.startsWith("SU_ERROR")
+                        && !alt.startsWith("SU_TIMEOUT")) {
+                    out = alt;
+                }
+            }
+        } catch (Throwable t) {
+            out = "Error: " + t;
+        }
+        return out;
+    }
+
+    private void finishHardening(String label, String doneMarker, String successMessage,
+                                 String out) {
+        String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
+        if (clean.isEmpty()) clean = label + ": no output (root transport unavailable)";
+        if (clean.length() > 1500) {
+            clean = clean.substring(clean.length() - 1500);
+        }
+        final String text = clean;
+        final String shortMsg = clean.contains(doneMarker) ? successMessage : label + " finished";
+        main.post(() -> {
+            hardeningBusy = false;
+            hardeningStatusText = text;
+            renderHardeningCard();
+            Toast.makeText(this, shortMsg, Toast.LENGTH_SHORT).show();
+            renderAll();
+        });
+    }
+
+    private void runSusfsHardening() {
         if (hardeningBusy) return;
         if (!rootDetected) {
             Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
@@ -1415,34 +1560,32 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             String out;
             try {
-                out = SuManagerSupport.runRootScript(script, 25_000);
-                if (out == null || out.trim().isEmpty()
-                        || out.contains("REBIRTH_SU_CLIENT_ERROR")) {
-                    String alt = engine.runSuCommandBlocking(script);
-                    if (alt != null && !alt.startsWith("SU_ERROR")
-                            && !alt.startsWith("SU_TIMEOUT")) {
-                        out = alt;
-                    }
-                }
+                File cached = extractSusfsLkmAsset();
+                // Prefer the Shizuku shell service; the root script also falls
+                // back to copying the cached asset if the service is gone.
+                engine.installSusfsLkmBlocking();
+                out = executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath()),
+                        35_000);
             } catch (Throwable t) {
                 out = "Error: " + t;
             }
-            String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
-            if (clean.isEmpty()) clean = label + ": no output (root transport unavailable)";
-            if (clean.length() > 1500) {
-                clean = clean.substring(clean.length() - 1500);
-            }
-            final String text = clean;
-            final String shortMsg = clean.contains("HARDEN_DONE") ? "Stealth fixes applied"
-                    : (clean.contains("ADB_OFF_DONE") ? "ADB disabled"
-                    : (clean.contains("ADB_ON_DONE") ? "ADB enabled" : label + " finished"));
-            main.post(() -> {
-                hardeningBusy = false;
-                hardeningStatusText = text;
-                renderHardeningCard();
-                Toast.makeText(this, shortMsg, Toast.LENGTH_SHORT).show();
-                renderAll();
-            });
+            finishHardening("SUSFS hardening", "SUSFS_HARDEN_DONE",
+                    "SUSFS hardening applied", out);
+        }, "rebirth-hardening-susfs").start();
+    }
+
+    private void runHardeningScript(String label, String doneMarker, String successMessage,
+                                    String script, int timeoutMs) {
+        if (hardeningBusy) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        hardeningBusy = true;
+        renderHardeningCard();
+        new Thread(() -> {
+            String out = executeRootScript(script, timeoutMs);
+            finishHardening(label, doneMarker, successMessage, out);
         }, "rebirth-hardening").start();
     }
 
@@ -1472,6 +1615,9 @@ public class MainActivity extends AppCompatActivity {
                 if (!engine.installSuHelperBlocking()) {
                     result = "REBIRTH_SU_HELPER_FAILED\n";
                 } else {
+                    // Best effort: the handoff loads this patched kernelsu.ko
+                    // when no module is loaded yet; late-load remains the fallback.
+                    engine.installKernelsuLkmBlocking();
                     String script = SuManagerSupport.buildLoadScript(pkg);
                     for (int attempt = 0; attempt < 3; attempt++) {
                         result = SuManagerSupport.runRootScript(script, 30_000);

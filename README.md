@@ -4,7 +4,8 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.4-cm7** (versionCode 317) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.5-cm7** (versionCode 318) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- KazeSU fork with SuSFS + syscall-timing fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.2>
 
 ## Supported device
 
@@ -60,22 +61,32 @@ Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
 
 ### Hardening card
 
-After root is active, the Home screen's **Hardening** card runs root-side
-fixes:
+After root is active, the Home screen's **Hardening** card lets you choose how
+to hide `/data/system/kazezygisk`, plus separate ADB controls. Both hide modes
+enable KazeSU stealth mode, create the `kazezygisk_hide` KazeSU module, and
+restore SELinux enforcing.
 
-- **Apply stealth fixes** — finds KazeSU's `ksud`, disables/removes the
-  SUSFS guard LKM setup (its `sus_path` hook crashes this kernel on
-  `mkdirat`), enables KazeSU stealth mode, relabels
-  `/data/system/kazezygisk` to `u:object_r:keystore_data_file:s0` so
-  untrusted apps cannot `stat()` it, installs a small KazeSU module
-  (`kazezygisk_hide`) whose `service.sh` re-applies the label after boot, and
-  restores SELinux enforcing. This removes Duck Detector's KazeZygisk-directory
-  and SELinux-Permissive Danger findings.
+- **Use SUSFS (patched KazeSU LKM)** — bundles the patched
+  `android14-6.1_susfs_guard_lkm.ko` (KazeSU fork `v1.0.2-cm7.2`, upstream
+  `susfs4ksu-for-lkm` create_gate fix #241/#253), disables KazeSU's old
+  embedded SUSFS autoload, unloads any old guard LKM, loads the patched build,
+  and adds `/data/system/kazezygisk` as a `sus_path`. The module's
+  `post-fs-data.sh` reloads the patched LKM and re-adds the sus_path on boot.
+- **Patch manually (SELinux label)** — no SUSFS; disables/unloads SUSFS, relabels
+  `/data/system/kazezygisk` to `u:object_r:keystore_data_file:s0` so untrusted
+  apps cannot `stat()` it, and installs `service.sh` to re-apply the label after
+  boot. This is the fallback if SUSFS is not wanted.
 - **Disable ADB** — turns off USB debugging and wireless debugging, sets
   `persist.sys.usb.config=mtp`, and stops `adbd`. Shizuku stops working until
   ADB is re-enabled, so use this only after root is assigned.
 - **Enable ADB** — reverses the above (`adb_enabled=1`, `adb_wifi_enabled=1`,
   `persist.sys.usb.config=adb`, starts `adbd`).
+
+The KazeSU handoff bundles the fork's patched `android14-6.1_kernelsu.ko`
+(skip sucompat dispatcher for non-root-allowed `faccessat`/`newfstatat`) and
+loads it first when `kernelsu` is not already in `/proc/modules`; KazeSU's
+`late-load` then skips the embedded module load and still runs its userspace
+setup. The Zygisk/ptrace side is untouched.
 
 Package-based findings (KazeSU manager app, Termux, Xposed module metadata)
 require hiding those packages (e.g. HMA/Vector) or uninstalling them; they are
@@ -115,7 +126,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.4-cm7 REBIRTH_VERSION_CODE=317 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.5-cm7 REBIRTH_VERSION_CODE=318 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
@@ -124,8 +135,9 @@ and `REBIRTH_VERSION_CODE` override the version.
 ## Releases
 
 Release assets: `RebirthRoot-cm7.apk`, `pwn_stage-cm7` (143204),
-`pwn_stage-143466-cm7`, `kernel_params-143466-cm7.h`, `kernel_params-cm7.h` and
-`probe_tracefs-cm7`.
+`pwn_stage-143466-cm7`, `kernel_params-143466-cm7.h`, `kernel_params-cm7.h`,
+`probe_tracefs-cm7`, `android14-6.1_kernelsu.ko` (patched KazeSU fork) and
+`android14-6.1_susfs_guard_lkm.ko` (patched KazeSU fork).
 
 ## Technical notes for the CM7 ports
 

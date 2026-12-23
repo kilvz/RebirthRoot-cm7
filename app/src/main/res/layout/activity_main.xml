@@ -744,7 +744,7 @@
                             android:id="@+id/hardeningStatus"
                             style="@style/CardBody"
                             android:layout_marginTop="8dp"
-                            android:text="Apply KazeSU stealth, hide /data/system/kazezygisk by SELinux label and restore enforcing."
+                            android:text="Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restore enforcing."
                             android:textColor="@color/text_primary" />
 
                         <com.google.android.material.button.MaterialButton
@@ -754,10 +754,24 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
                             android:minHeight="46dp"
-                            android:text="Apply stealth fixes"
+                            android:text="Use SUSFS (patched KazeSU LKM)"
                             android:textAllCaps="false"
                             android:textColor="@color/text_primary"
-                            android:textSize="14sp"
+                            android:textSize="13sp"
+                            app:cornerRadius="14dp"
+                            app:strokeColor="@color/stroke" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHardenManual"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:minHeight="46dp"
+                            android:text="Patch manually (SELinux label)"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
                             app:cornerRadius="14dp"
                             app:strokeColor="@color/stroke" />
 

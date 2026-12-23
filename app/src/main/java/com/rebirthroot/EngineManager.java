@@ -38,6 +38,12 @@ public final class EngineManager {
     public static final String PAYLOAD_PATH = "/data/local/tmp/rebirthroot/root_payload";
     public static final String MARKER_PATH = "/data/local/tmp/ROOTED_FLAG";
     public static final String SU_HELPER_PATH = "/data/local/tmp/rebirthroot/rebirth_su";
+    public static final String SUSFS_LKM_ASSET = "android14-6.1_susfs_guard_lkm.ko";
+    public static final String SUSFS_LKM_PATH =
+            "/data/local/tmp/rebirthroot/android14-6.1_susfs_guard_lkm.ko";
+    public static final String KERNELSU_LKM_ASSET = "android14-6.1_kernelsu.ko";
+    public static final String KERNELSU_LKM_PATH =
+            "/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko";
     public static final int ROOT_SHELL_PORT = 14444;
     public static final int SHIZUKU_REQUEST_CODE = 4107;
 
@@ -573,6 +579,30 @@ public final class EngineManager {
             return true;
         } catch (Throwable t) {
             lastError = "su helper install: " + t;
+            return false;
+        }
+    }
+
+    public boolean installSusfsLkmBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            installAsset(current, SUSFS_LKM_ASSET, SUSFS_LKM_PATH);
+            return true;
+        } catch (Throwable t) {
+            lastError = "susfs lkm install: " + t;
+            return false;
+        }
+    }
+
+    public boolean installKernelsuLkmBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            installAsset(current, KERNELSU_LKM_ASSET, KERNELSU_LKM_PATH);
+            return true;
+        } catch (Throwable t) {
+            lastError = "kernelsu lkm install: " + t;
             return false;
         }
     }

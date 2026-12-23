@@ -123,6 +123,15 @@ final class SuManagerSupport {
         s.append("  if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
         s.append("    echo REBIRTH_SU_ALREADY_LOADED\n");
         s.append("  else\n");
+        s.append("    PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
+        s.append("    if [ -s \"$PATCHED\" ]; then\n");
+        s.append("      if [ -n \"$ALLOW\" ]; then\n");
+        s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        s.append("      else\n");
+        s.append("        \"$LIB\" insmod \"$PATCHED\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        s.append("      fi\n");
+        s.append("      echo REBIRTH_SU_PATCHED_RC=$?\n");
+        s.append("    fi\n");
         s.append("    \"$H\" feature-set 0 1\n");
         s.append("    if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
         s.append("      \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name '' >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
