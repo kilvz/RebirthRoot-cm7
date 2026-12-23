@@ -14,22 +14,22 @@ import java.nio.charset.StandardCharsets;
 final class SuManagerSupport {
 
     static final String[] IDS = {
-            "auto", "bakasu", "kernelsu", "kernelsunext", "other"
+            "auto", "bakasu", "kernelsu", "kazesu", "other"
     };
     static final String[] LABELS = {
             "Auto-detect",
             "BakaSU / ReSukiSU",
             "KernelSU",
-            "KernelSU Next",
+            "KazeSU",
             "Choose app…"
     };
 
-    // BakaSU is the renamed ReSukiSU. Keep the legacy package first-class.
+    // KazeSU/SukiSU expose the KernelSU late-load ABI, so they take the same script.
     private static final String[][] CANDIDATES = {
-            {"org.bakasu.bakasu", "com.resukisu.resukisu", "com.rifsxd.ksunext", "me.weishu.kernelsu"},
+            {"org.bakasu.bakasu", "com.resukisu.resukisu", "com.rifsxd.ksunext", "com.kazesu.manager", "me.weishu.kernelsu"},
             {"org.bakasu.bakasu", "com.resukisu.resukisu"},
             {"me.weishu.kernelsu"},
-            {"com.rifsxd.ksunext"},
+            {"com.kazesu.manager"},
             {}
     };
 
@@ -85,6 +85,8 @@ final class SuManagerSupport {
         if ("com.resukisu.resukisu".equals(pkg)) return "ReSukiSU";
         if ("me.weishu.kernelsu".equals(pkg)) return "KernelSU";
         if ("com.rifsxd.ksunext".equals(pkg)) return "KernelSU Next";
+        if ("com.kazesu.manager".equals(pkg)) return "KazeSU";
+        if ("com.kazesu.manager.pr".equals(pkg)) return "KazeSU PR";
         return pkg;
     }
 

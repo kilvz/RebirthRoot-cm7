@@ -86,6 +86,10 @@ public class MainActivity extends AppCompatActivity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService rootProbeExecutor = Executors.newSingleThreadExecutor();
     private boolean rootDetected;
+    /** Set once the engine reports PWN_SUCCESS; the socket probe cannot see it. */
+    private boolean rootConfirmed;
+    /** True after a run ended successfully so root stays detected through a service retire. */
+    private boolean rootSticky;
     private boolean rootProbeStarted;
     private boolean rootProbeInFlight;
     private long lastRootProbeAt;
@@ -678,8 +682,10 @@ public class MainActivity extends AppCompatActivity {
             prefs.edit().remove("failed_boot_wall").apply();
             rootProbeStarted = true;
             rootDetected = true;
+            rootConfirmed = true;
+            rootSticky = true;
             rootStatusDetail = engine.isKernelSuLoaded()
-                    ? "KernelSU active" : "Root shell available";
+                    ? "SU module loaded" : "In-memory root session";
             // The SELinux write succeeded before PWN_SUCCESS; refresh the
             // diagnostics-backed label so the Device info card does not keep
             // the pre-root "Enforcing" value.
@@ -724,8 +730,7 @@ public class MainActivity extends AppCompatActivity {
     private void confirmUnrootAndReboot() {
         new AlertDialog.Builder(this)
                 .setTitle("Unroot & reboot?")
-                .setMessage("Reboot the phone and clear the in-memory root, loaded KernelSU module and permissive SELinux state.")
-                .setNegativeButton("Cancel", null)
+                .setMessage("Reboot the phone and clear the in-memory root, loaded KernelSU module and permissive SELinux state.")                .setNegativeButton("Cancel", null)
                 .setPositiveButton("Unroot & Reboot", (dialog, which) -> performUnrootAndReboot())
                 .show();
     }
@@ -772,9 +777,13 @@ public class MainActivity extends AppCompatActivity {
         rootProbeExecutor.execute(() -> {
             boolean shell = SuManagerSupport.probeRootShell();
             boolean ksu = engine.isKernelSuLoaded();
-            boolean rooted = shell || ksu;
+            boolean inMemory = engine.isPwnStageAlive();
+            boolean rooted = shell || ksu || inMemory || rootSticky;
             String detail = shell ? "Root shell available"
-                    : ksu ? "KernelSU active" : "No active root session";
+                    : ksu ? "SU module loaded"
+                    : inMemory ? "In-memory root session (listener starting)"
+                    : rootSticky ? "Root session retired"
+                    : "No active root session";
             main.post(() -> {
                 rootProbeInFlight = false;
                 boolean changed = !rootProbeStarted || rooted != rootDetected
@@ -820,6 +829,7 @@ public class MainActivity extends AppCompatActivity {
     private void renderSuStatus() {
         String label = SuManagerSupport.labelOf(suManagerId);
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        boolean ksuActive = engine.isKernelSuLoaded();
         String status;
         if ("auto".equals(suManagerId)) {
             status = pkg == null ? "No supported manager detected"
@@ -838,7 +848,13 @@ public class MainActivity extends AppCompatActivity {
             status = pkg == null ? label + " is not installed"
                     : "Selected: " + SuManagerSupport.packageLabel(pkg);
         }
-        if (engine.isKernelSuLoaded()) status += "  •  KernelSU active";
+        // KernelSU backends only answer root after they load a module; a live
+        // in-memory session means the module is already owned by the backend.
+        if (ksuActive) {
+            status += "  •  module loaded";
+        } else if (rootDetected && pkg != null) {
+            status += "  •  tap Assign root to load the module";
+        }
         b.suStatusText.setText(status);
     }
 
@@ -1182,6 +1198,7 @@ public class MainActivity extends AppCompatActivity {
         boolean exploitAllowed = profile != null && profile.supportsMethod(rootMethod.id);
         boolean waitGated = rootMethod.requiresBootSettle;
         String profileState = profile == null ? "Unsupported" : "Unavailable";
+        boolean rootLive = rootDetected || engine.isPwnStageAlive();
         b.step2Title.setText(waitGated ? "Device readiness" : "No wait required");
         b.step3Title.setText("Run " + rootMethod.shortName);
 
@@ -1195,13 +1212,13 @@ public class MainActivity extends AppCompatActivity {
                 shizukuDone && !readyDone && exploitAllowed,
                 readyDone ? (waitGated ? "Ready" : "No wait") : (!exploitAllowed ? profileState
                         : (readinessChecked ? "Waiting" : "Checking…")));
-        applyStep(b.step3Badge, b.step3State, number, exploitVisible, exploitDone,
-                readyDone && !exploitDone && exploitAllowed,
-                exploitDone ? "Rooted" : (!exploitAllowed ? profileState
+        applyStep(b.step3Badge, b.step3State, number, exploitVisible, rootLive,
+                (readyDone || rootLive) && !rootLive && exploitAllowed,
+                rootLive ? "Rooted" : (!exploitAllowed ? profileState
                         : (runActive ? "Running" : "Waiting")));
         applyStep(b.step4Badge, b.step4State, number, true, handoffDone,
-                exploitDone && !handoffDone,
-                handoffDone ? "Assigned" : (rootDetected ? "Ready" : "Waiting"));
+                rootLive && !handoffDone,
+                handoffDone ? "Assigned" : (rootLive ? "Ready" : "Waiting"));
     }
 
     private void applyStep(TextView badge, TextView state, int[] number,
@@ -1250,6 +1267,13 @@ public class MainActivity extends AppCompatActivity {
         } else if (loaded) {
             status = "Root assigned";
             detail = label + " is managing the active root session.";
+        } else if (engine.isPwnStageAlive()) {
+            // pwn_stage parks forever after PWN_SUCCESS, so the in-memory
+            // listener has to be stopped by the process exiting on attach.
+            status = "Root ready to assign";
+            detail = "Assign the active root session to " + label
+                    + ". The engine shuts down once the module is loaded.";
+            canAssign = true;
         } else {
             status = "Root ready to assign";
             detail = "Assign the active root session to " + label + ".";
@@ -1263,11 +1287,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void assignRootToManager() {
         if (handoffInProgress) return;
-        if (!rootDetected) {
+        final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        // The Shizuku diagnostics probe already reports a live in-memory root.
+        final boolean liveRoot = rootDetected || engine.isPwnStageAlive();
+        if (!liveRoot) {
             Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
             return;
         }
-        final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         if (pkg == null) {
             Toast.makeText(this, "Select an installed SU manager first", Toast.LENGTH_SHORT).show();
             return;
@@ -1280,6 +1306,7 @@ public class MainActivity extends AppCompatActivity {
         new Thread(() -> {
             String result = "";
             String suResult = "";
+            boolean loaded = false;
             try {
                 if (!engine.installSuHelperBlocking()) {
                     result = "REBIRTH_SU_HELPER_FAILED\n";
@@ -1295,32 +1322,42 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
-                boolean loaded = result.contains("REBIRTH_SU_LOADED");
+                loaded = result.contains("REBIRTH_SU_LOADED");
                 if (loaded && allowShell) {
                     for (int attempt = 0; attempt < 20; attempt++) {
                         suResult = engine.runSuCommandBlocking("setenforce 0; getenforce; id");
                         if (suResult.contains("uid=0")) break;
                         try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
                     }
+                } else if (loaded) {
+                    suResult = engine.runSuCommandBlocking("id");
                 }
+                result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
             } catch (Throwable t) {
                 result = result + "\nREBIRTH_SU_ERROR: " + t;
             }
             final String out = result;
             final String su = suResult;
+            final boolean nowLoaded = loaded;
+            final boolean shellOk = su != null && su.contains("uid=0");
+            // Unloading the engine releases the pwn_stage binary so later
+            // attempts do not report "previous attempt is still running".
+            if (nowLoaded) engine.retireEngine();
             main.post(() -> {
                 handoffInProgress = false;
                 if (su.contains("Permissive")) selinuxState = "Permissive";
                 else if (su.contains("Enforcing")) selinuxState = "Enforcing";
                 String toast;
-                if (out.contains("REBIRTH_SU_LOADED")) {
-                    toast = "Root assigned to " + label;
+                if (out.contains("REBIRTH_SU_HELPER_FAILED")) {
+                    toast = "Handoff failed: SU helper install failed";
                 } else if (out.contains("REBIRTH_SU_NO_LIB")) {
                     toast = "Handoff failed: libksud.so not found";
-                } else if (out.contains("REBIRTH_SU_HELPER_FAILED")) {
-                    toast = "Handoff failed: SU helper install failed";
-                } else {
+                } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
+                } else if (shellOk) {
+                    toast = "Root assigned to " + label;
+                } else {
+                    toast = label + " loaded — grant root to RebirthRoot in the manager";
                 }
                 Toast.makeText(this, toast, Toast.LENGTH_LONG).show();
                 requestRootStatusProbe();

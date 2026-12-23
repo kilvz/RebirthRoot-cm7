@@ -621,6 +621,24 @@ public final class EngineManager {
     public String getDiagnosticsText() { return diagnosticsText; }
     public boolean isDiagnosticsRunning() { return diagnosticsRunning; }
 
+    /** Drops the Shizuku user service so pwn_stage is no longer held open. */
+    public void retireEngine() {
+        final IRebirthService current = service;
+        if (current == null) return;
+        service = null;
+        running = false;
+        io.execute(() -> {
+            try {
+                current.exit();
+            } catch (Throwable ignored) {
+            }
+        });
+        main.post(() -> {
+            identity = "";
+            if (listener != null) listener.onEngineUpdate();
+        });
+    }
+
     public void rebootDevice() {
         final IRebirthService current = service;
         if (current == null) return;
