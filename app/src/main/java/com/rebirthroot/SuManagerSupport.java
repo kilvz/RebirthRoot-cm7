@@ -106,7 +106,6 @@ final class SuManagerSupport {
         StringBuilder s = new StringBuilder();
         s.append("H=").append(EngineManager.SU_HELPER_PATH).append('\n');
         s.append("chmod 755 \"$H\" 2>/dev/null\n");
-        s.append("\"$H\" feature-set 0 1\n");
         s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
                 .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; else\n");
@@ -117,12 +116,21 @@ final class SuManagerSupport {
         s.append("  ALLOW=\"\"\n");
         s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
         s.append("  echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
-        s.append("  if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
-        s.append("    \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name '' >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        // A module already loaded before handoff (for example by another root
+        // tool or a previous session) must not be late-loaded again: a second
+        // load corrupts the live module and leaves the system unstable.  Only
+        // touch .feature_config when we actually load the module ourselves.
+        s.append("  if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
+        s.append("    echo REBIRTH_SU_ALREADY_LOADED\n");
         s.append("  else\n");
-        s.append("    \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        s.append("    \"$H\" feature-set 0 1\n");
+        s.append("    if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
+        s.append("      \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name '' >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        s.append("    else\n");
+        s.append("      \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        s.append("    fi\n");
+        s.append("    echo REBIRTH_SU_LATE_RC=$?\n");
         s.append("  fi\n");
-        s.append("  echo REBIRTH_SU_LATE_RC=$?\n");
         s.append("  i=0\n");
         s.append("  while [ $i -lt 100 ]; do\n");
         s.append("    if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; break; fi\n");

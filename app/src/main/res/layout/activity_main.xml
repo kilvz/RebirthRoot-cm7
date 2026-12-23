@@ -54,7 +54,7 @@
                     android:focusable="true"
                     android:paddingTop="1dp"
                     android:paddingBottom="1dp"
-                    android:text="GitHub · @xplicit-dev"
+                    android:text="GitHub · kilvz/RebirthRoot-cm7"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -937,14 +937,14 @@
                             android:id="@+id/aboutExploitText"
                             style="@style/CardBody"
                             android:layout_marginTop="10dp"
-                            android:text="RebirthRoot is a Shizuku-based front end for an in-memory Android root chain. It supports two exploit methods: CVE-2026-143466 (IPV6_ADDRFORM, no boot settle or CPU-load gate) and CVE-2026-143204 (Use-After-Rebirth, 120 s boot-settle + CPU-load gate). The Android / ARM64 port and post-exploitation chains are built as a learning project."
+                            android:text="RebirthRoot-cm7 is a fork of RebirthRoot, tuned for the TECNO Camon 40 Pro 5G (TECNO-CM7, kernel 6.1.157). It ships two in-memory root engines: CVE-2026-143466 (IPV6_ADDRFORM, default, no wait) and CVE-2026-143204 (Use-After-Rebirth, 120 s boot-settle + CPU-load gate). The engine runs under Shizuku and can hand the live root session to KazeSU / KernelSU-compatible managers."
                             android:textColor="@color/text_primary" />
 
                         <TextView
                             android:id="@+id/aboutCreditsText"
                             style="@style/CardBody"
                             android:layout_marginTop="10dp"
-                            android:text="Trigger research and public PoC: Hyunwoo Kim (@v4bel) — V4bel/UAR. Runtime: Shizuku. SU handoff: KernelSU / BakaSU (ReSukiSU)." />
+                            android:text="Research and public PoC: Hyunwoo Kim (@v4bel) — V4bel/UAR. Upstream RebirthRoot and ARM64 porting templates: xplicit-dev. Runtime: Shizuku. SU hand-off: KazeSU / KernelSU / BakaSU (ReSukiSU)." />
 
                         <TextView
                             android:id="@+id/aboutRepoText"
@@ -952,7 +952,7 @@
                             android:layout_marginTop="10dp"
                             android:clickable="true"
                             android:focusable="true"
-                            android:text="github.com/xplicit-dev/RebirthRoot"
+                            android:text="github.com/kilvz/RebirthRoot-cm7"
                             android:textColor="@color/nothing_red_bright" />
 
                         <com.google.android.material.button.MaterialButton
@@ -973,7 +973,7 @@
                             android:id="@+id/aboutDisclaimer"
                             style="@style/CardBody"
                             android:layout_marginTop="12dp"
-                            android:text="For learning and owned-device testing only. Rooting voids warranty and may erase data."
+                            android:text="For learning and owned-device testing only. Rooting voids warranty and may erase data. In-memory root clears on reboot; a failed run can leave kernel state dirty, so reboot before retrying."
                             android:textColor="@color/text_muted"
                             android:textSize="11sp" />
                     </LinearLayout>

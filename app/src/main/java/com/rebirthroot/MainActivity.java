@@ -65,7 +65,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int PASSES = 8;
     private static final long MIN_BOOT_AGE_MS = 120_000L;
-    private static final String REPO_URL = "https://github.com/xplicit-dev/RebirthRoot";
+    private static final String REPO_URL = "https://github.com/kilvz/RebirthRoot-cm7";
 
     private static final String EXPLOIT_SCRIPT_143204 =
             "# RebirthRoot engine — CVE-2026-143204\n" +
@@ -515,8 +515,9 @@ public class MainActivity extends AppCompatActivity {
                 }
                 return;
             }
-            Intent launch = getPackageManager()
-                    .getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            String shizukuPkg = engine.getShizukuPackage();
+            Intent launch = shizukuPkg == null ? null
+                    : getPackageManager().getLaunchIntentForPackage(shizukuPkg);
             if (launch != null) {
                 startActivity(launch);
             } else {
@@ -636,11 +637,14 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        if (runActive && !runDone) {
+        if (runActive && !runDone && engine.isQuarantined()) {
+            completeRun(false);
+        } else if (runActive && !runDone) {
             if (engine.isRootAchieved()) {
                 // The SU-manager handoff is manual: the user taps "Assign root" on Home.
                 if (resolvedManagerPackage == null) {
-                    appendTerminal("\n# No SU manager selected — root only.\n");
+                    appendTerminal("\n# No SU manager selected — root only. This in-memory "
+                            + "session does not survive a reboot.\n");
                 } else {
                     appendTerminal("\n# Root session is live. Handoff is manual —"
                             + " tap \"Assign root\" on Home to hand it to "
@@ -675,8 +679,12 @@ public class MainActivity extends AppCompatActivity {
         if (runDone) return;
         runDone = true;
         runActive = false;
-        runSuccess = success;
-        if (success) {
+        boolean quarantined = engine.isQuarantined();
+        // A quarantined run keeps the policy pages it wrote, so it can never be
+        // reported as a live root even if the log contains PWN_SUCCESS.
+        boolean live = success && !quarantined;
+        runSuccess = live;
+        if (live) {
             appendTerminal("\n# Root successful.\n");
             failedThisBoot = false;
             prefs.edit().remove("failed_boot_wall").apply();
@@ -696,14 +704,24 @@ public class MainActivity extends AppCompatActivity {
             failedThisBoot = true;
             prefs.edit().putLong("failed_boot_wall",
                     System.currentTimeMillis() - SystemClock.elapsedRealtime()).apply();
+            if (quarantined) {
+                appendTerminal("\n# Run quarantined: kernel pages were written but the root "
+                        + "listener never came up. Reboot before trying again.\n");
+            }
+            rootDetected = false;
+            rootSticky = false;
+            rootConfirmed = false;
+            rootStatusDetail = quarantined
+                    ? "Last run was quarantined — reboot required"
+                    : "No active root session";
         }
-        b.terminalResult.setText(success ? "Success" : "Failed");
+        b.terminalResult.setText(live ? "Success" : "Failed");
         b.terminalResult.setTextColor(ContextCompat.getColor(this,
-                success ? R.color.success_green : R.color.nothing_red_bright));
+                live ? R.color.success_green : R.color.nothing_red_bright));
         b.terminalResult.setVisibility(View.VISIBLE);
         b.btnCopyLogs.setVisibility(View.VISIBLE);
-        b.btnDone.setVisibility(success ? View.VISIBLE : View.GONE);
-        b.terminalStatus.setText(success ? "Success" : "Failed");
+        b.btnDone.setVisibility(live ? View.VISIBLE : View.GONE);
+        b.terminalStatus.setText(live ? "Success" : "Failed");
         updateTerminalText(true);
         renderAll();
     }
@@ -756,7 +774,9 @@ public class MainActivity extends AppCompatActivity {
         } else {
             b.rootStatusTitle.setText("Not rooted");
             b.rootStatusTitle.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
-            b.rootStatusDetail.setText("No active root session");
+            b.rootStatusDetail.setText(engine.isQuarantined()
+                    ? "Last run was quarantined — reboot required"
+                    : "No active root session");
         }
         int dotColor = !rootProbeStarted ? R.color.text_muted
                 : rootDetected ? R.color.success_green : R.color.text_muted;
@@ -778,9 +798,13 @@ public class MainActivity extends AppCompatActivity {
             boolean shell = SuManagerSupport.probeRootShell();
             boolean ksu = engine.isKernelSuLoaded();
             boolean inMemory = engine.isPwnStageAlive();
-            boolean rooted = shell || ksu || inMemory || rootSticky;
+            boolean rooted = shell || ksu || inMemory
+                    || rootSticky
+                    || (rootConfirmed && !engine.isQuarantined());
+            boolean quarantined = engine.isQuarantined();
             String detail = shell ? "Root shell available"
                     : ksu ? "SU module loaded"
+                    : quarantined ? "No root — the last run was quarantined, reboot required"
                     : inMemory ? "In-memory root session (listener starting)"
                     : rootSticky ? "Root session retired"
                     : "No active root session";
@@ -820,7 +844,11 @@ public class MainActivity extends AppCompatActivity {
             b.btnShizukuAccess.setText("Allow");
             b.btnShizukuAccess.setVisibility(View.VISIBLE);
         } else {
-            b.shizukuStatus.setText(engine.isBinding() ? "Connecting…" : "Service not connected");
+            String status;
+            if (engine.isBinding()) status = "Connecting…";
+            else if (rootDetected) status = "Shizuku ready (not needed while rooted)";
+            else status = "Shizuku running — tap Connect";
+            b.shizukuStatus.setText(status);
             b.btnShizukuAccess.setText("Connect");
             b.btnShizukuAccess.setVisibility(View.VISIBLE);
         }
@@ -1190,7 +1218,6 @@ public class MainActivity extends AppCompatActivity {
      * over the visible steps only, so hiding a step never leaves a gap in the sequence.
      */
     private void renderSteps() {
-        boolean shizukuDone = engine.hasService();
         boolean readyDone = rootDetected || readyToExploit;
         boolean exploitDone = rootDetected;
         boolean handoffDone = rootDetected && engine.isKernelSuLoaded();
@@ -1199,6 +1226,7 @@ public class MainActivity extends AppCompatActivity {
         boolean waitGated = rootMethod.requiresBootSettle;
         String profileState = profile == null ? "Unsupported" : "Unavailable";
         boolean rootLive = rootDetected || engine.isPwnStageAlive();
+        boolean shizukuDone = engine.hasService() || rootLive;
         b.step2Title.setText(waitGated ? "Device readiness" : "No wait required");
         b.step3Title.setText("Run " + rootMethod.shortName);
 
@@ -1207,7 +1235,7 @@ public class MainActivity extends AppCompatActivity {
 
         int[] number = new int[1];
         applyStep(b.step1Badge, b.step1State, number, true, shizukuDone, !shizukuDone,
-                shizukuDone ? "Connected" : "Needed");
+                engine.hasService() ? "Connected" : (rootLive ? "Root active" : "Needed"));
         applyStep(b.step2Badge, b.step2State, number, readyVisible, readyDone,
                 shizukuDone && !readyDone && exploitAllowed,
                 readyDone ? (waitGated ? "Ready" : "No wait") : (!exploitAllowed ? profileState

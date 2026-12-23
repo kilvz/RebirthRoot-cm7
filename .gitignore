@@ -7,6 +7,13 @@ local.properties
 .DS_Store
 exploit/pwn_stage
 exploit/root_payload
+exploit-base/pwn_stage
+exploit-base/root_payload
+exploit-base/hashes-*.txt
+exploit-143466/pwn_stage
+exploit-143466/root_payload
+exploit-143466/probe_tracefs
+exploit-143466/hashes-*.txt
 app/.cxx/
 
 # Build outputs - ship these as GitHub Release assets, not in git

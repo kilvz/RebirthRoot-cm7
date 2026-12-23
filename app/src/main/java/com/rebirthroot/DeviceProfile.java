@@ -44,7 +44,7 @@ final class DeviceProfile {
             "CM7-16.3.0.165SP07(OP006PF001AZ)",
             CM7_KERNEL,
             "profiles/cm7-16.3.0.165/pwn_stage",
-            null,
+            "profiles/cm7-16.3.0.165/pwn_stage_143466",
             true);
 
     final String id;

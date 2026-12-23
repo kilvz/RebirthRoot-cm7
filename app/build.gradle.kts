@@ -12,6 +12,11 @@ android {
         targetSdk = 36
         versionCode = 17
         versionName = "v1.2"
+
+        // CI overrides these from the release tag or workflow inputs; local builds
+        // keep the defaults above so the ZIP is signed with the debug key.
+        System.getenv("REBIRTH_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
+        System.getenv("REBIRTH_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
     }
 
     buildTypes {

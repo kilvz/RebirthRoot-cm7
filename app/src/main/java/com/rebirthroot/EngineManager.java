@@ -219,13 +219,38 @@ public final class EngineManager {
         }
     }
 
-    public boolean isShizukuInstalled() {
-        try {
-            app.getPackageManager().getPackageInfo("moe.shizuku.privileged.api", 0);
-            return true;
-        } catch (Throwable t) {
-            return false;
+    /** Returns the installed Shizuku/Shizuku Next package, or null. */
+    public String findShizukuPackage() {
+        android.content.pm.PackageManager pm = app.getPackageManager();
+        String[] known = {
+                "moe.shizuku.privileged.api",
+                "moe.shizuku.manager",
+                "rikka.shizuku",
+        };
+        for (String pkg : known) {
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return pkg;
+            } catch (Throwable ignored) {
+            }
         }
+        try {
+            for (android.content.pm.PackageInfo info : pm.getInstalledPackages(0)) {
+                String pkg = info.packageName == null ? "" : info.packageName;
+                String lower = pkg.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("shizuku")) return pkg;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public boolean isShizukuInstalled() {
+        return findShizukuPackage() != null;
+    }
+
+    public String getShizukuPackage() {
+        return findShizukuPackage();
     }
 
     public void ensureBound() {
