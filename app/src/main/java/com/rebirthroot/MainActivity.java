@@ -139,6 +139,48 @@ public class MainActivity extends AppCompatActivity {
     private boolean reducingLoad;
     private boolean handoffInProgress;
     private boolean surveyRunning;
+    private boolean hardeningBusy;
+    private String hardeningStatusText = "Apply KazeSU stealth and SUSFS path hiding for /data/system/kazezygisk.";
+
+    private static final String HARDEN_SCRIPT =
+            "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
+            "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
+            "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
+            "if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n" +
+            "KMI=\"$(uname -r | grep -o 'android[0-9]*' | head -1)-$(uname -r | cut -d. -f1-2)\"\n" +
+            "echo \"ksud=$KSUD kmi=$KMI\"\n" +
+            "\"$KSUD\" stealth enable 2>&1\n" +
+            "\"$KSUD\" susfs load --kmi \"$KMI\" 2>&1\n" +
+            "\"$KSUD\" susfs autoload enable --kmi \"$KMI\" 2>&1\n" +
+            "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
+            "CUR=$(\"$KSUD\" susfs config get sus_paths 2>/dev/null)\n" +
+            "case \";$CUR;\" in *\";/data/system/kazezygisk;\"*) ;; *) \"$KSUD\" susfs config set sus_paths \"${CUR:+$CUR;}/data/system/kazezygisk\" 2>&1 ;; esac\n" +
+            "\"$KSUD\" susfs config set auto_start_enabled true 2>&1\n" +
+            "\"$KSUD\" susfs module install 2>&1\n" +
+            "\"$KSUD\" susfs status 2>&1\n" +
+            "echo HARDEN_DONE\n";
+
+    private static final String ADB_OFF_SCRIPT =
+            "settings put global adb_enabled 0\n" +
+            "settings put global adb_wifi_enabled 0\n" +
+            "setprop persist.sys.usb.config mtp\n" +
+            "setprop sys.usb.config mtp\n" +
+            "setprop ctl.stop adbd\n" +
+            "echo adb_enabled=$(settings get global adb_enabled)\n" +
+            "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
+            "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
+            "echo ADB_OFF_DONE\n";
+
+    private static final String ADB_ON_SCRIPT =
+            "settings put global adb_enabled 1\n" +
+            "settings put global adb_wifi_enabled 1\n" +
+            "setprop persist.sys.usb.config adb\n" +
+            "setprop sys.usb.config adb\n" +
+            "setprop ctl.start adbd\n" +
+            "echo adb_enabled=$(settings get global adb_enabled)\n" +
+            "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
+            "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
+            "echo ADB_ON_DONE\n";
 
     private String suManagerId = "auto";
     private String suCustomPackage = "";
@@ -429,6 +471,9 @@ public class MainActivity extends AppCompatActivity {
         });
         b.btnCopyLogs.setOnClickListener(v -> copyTerminalLog());
         b.btnUnrootReboot.setOnClickListener(v -> confirmUnrootAndReboot());
+        b.btnHardenApply.setOnClickListener(v -> runHardening("Hardening", HARDEN_SCRIPT));
+        b.btnHardenDisableAdb.setOnClickListener(v -> runHardening("Disable ADB", ADB_OFF_SCRIPT));
+        b.btnHardenEnableAdb.setOnClickListener(v -> runHardening("Enable ADB", ADB_ON_SCRIPT));
         b.headerGithub.setOnClickListener(v -> openUrl(REPO_URL));
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
@@ -739,6 +784,7 @@ public class MainActivity extends AppCompatActivity {
             renderExploitReadiness();
             renderExploitButton();
             renderHandoffCard();
+            renderHardeningCard();
             renderSteps();
         }
         renderTerminalStatus();
@@ -1311,6 +1357,63 @@ public class MainActivity extends AppCompatActivity {
         b.handoffDetail.setText(detail);
         b.btnHandoffRoot.setText(handoffInProgress ? "Assigning…" : "Assign root");
         b.btnHandoffRoot.setEnabled(canAssign && !handoffInProgress);
+    }
+
+    private void renderHardeningCard() {
+        if (b == null) return;
+        boolean enabled = rootDetected && !hardeningBusy;
+        b.btnHardenApply.setEnabled(enabled);
+        b.btnHardenDisableAdb.setEnabled(enabled);
+        b.btnHardenEnableAdb.setEnabled(enabled);
+        if (hardeningBusy) {
+            b.hardeningStatus.setText("Running root fixes…");
+        } else if (!rootDetected) {
+            b.hardeningStatus.setText("Root required — run Exploit and assign root first.");
+        } else {
+            b.hardeningStatus.setText(hardeningStatusText);
+        }
+    }
+
+    private void runHardening(String label, String script) {
+        if (hardeningBusy) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        hardeningBusy = true;
+        renderHardeningCard();
+        new Thread(() -> {
+            String out;
+            try {
+                out = SuManagerSupport.runRootScript(script, 25_000);
+                if (out == null || out.trim().isEmpty()
+                        || out.contains("REBIRTH_SU_CLIENT_ERROR")) {
+                    String alt = engine.runSuCommandBlocking(script);
+                    if (alt != null && !alt.startsWith("SU_ERROR")
+                            && !alt.startsWith("SU_TIMEOUT")) {
+                        out = alt;
+                    }
+                }
+            } catch (Throwable t) {
+                out = "Error: " + t;
+            }
+            String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
+            if (clean.isEmpty()) clean = label + ": no output (root transport unavailable)";
+            if (clean.length() > 1500) {
+                clean = clean.substring(clean.length() - 1500);
+            }
+            final String text = clean;
+            final String shortMsg = clean.contains("HARDEN_DONE") ? "Stealth fixes applied"
+                    : (clean.contains("ADB_OFF_DONE") ? "ADB disabled"
+                    : (clean.contains("ADB_ON_DONE") ? "ADB enabled" : label + " finished"));
+            main.post(() -> {
+                hardeningBusy = false;
+                hardeningStatusText = text;
+                renderHardeningCard();
+                Toast.makeText(this, shortMsg, Toast.LENGTH_SHORT).show();
+                renderAll();
+            });
+        }, "rebirth-hardening").start();
     }
 
     private void assignRootToManager() {
