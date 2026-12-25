@@ -128,7 +128,7 @@ public class RebirthUserService extends IRebirthService.Stub {
         if (command == null || command.isEmpty()) return "SU_EMPTY";
         StringBuilder out = new StringBuilder();
         try {
-            Process p = new ProcessBuilder("/system/bin/su", "-c", command)
+            Process p = new ProcessBuilder("/system/bin/su", "-M", "-c", command)
                     .redirectErrorStream(true).start();
             if (!p.waitFor(20, TimeUnit.SECONDS)) {
                 p.destroyForcibly();

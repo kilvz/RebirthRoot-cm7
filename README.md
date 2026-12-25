@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.25-cm7** (versionCode 338) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.26-cm7** (versionCode 339) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -176,7 +176,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.25-cm7 REBIRTH_VERSION_CODE=338 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.26-cm7 REBIRTH_VERSION_CODE=339 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

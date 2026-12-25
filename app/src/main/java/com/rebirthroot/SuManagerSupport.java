@@ -214,7 +214,7 @@ final class SuManagerSupport {
                 .append("'  sleep 0.1' ")
                 .append("'  i=$((i+1))' ")
                 .append("'done' ")
-                .append("'sleep 2' ")
+                .append("'sleep 3' ")
                 .append("'touch /data/local/tmp/rebirthroot/late-load-done' ")
                 .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
                 .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");

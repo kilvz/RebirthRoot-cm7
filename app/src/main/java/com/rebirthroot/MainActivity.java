@@ -1606,7 +1606,7 @@ public class MainActivity extends AppCompatActivity {
     private String runSuDirect(String script, int timeoutMs) {
         Process p = null;
         try {
-            p = new ProcessBuilder("/system/bin/su", "-c", script)
+            p = new ProcessBuilder("/system/bin/su", "-M", "-c", script)
                     .redirectErrorStream(true).start();
             if (!p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 p.destroyForcibly();
@@ -1647,7 +1647,7 @@ public class MainActivity extends AppCompatActivity {
         Process p = null;
         final StringBuilder collected = new StringBuilder();
         try {
-            p = new ProcessBuilder("/system/bin/su", "-c", script)
+            p = new ProcessBuilder("/system/bin/su", "-M", "-c", script)
                     .redirectErrorStream(true).start();
             final Process proc = p;
             final java.io.BufferedReader reader = new java.io.BufferedReader(
