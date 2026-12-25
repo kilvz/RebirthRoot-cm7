@@ -84,15 +84,16 @@ toggle and SUSFS / Manual radio buttons; unchecking the toggle does only the
 root handoff and manager launch.
 
 Handoff loads the patched `kernelsu.ko` with the built-in `rebirth_su insmod`
-loader and immediately `exec`s `libksud.so late-load` in that same process, so
-late-load runs in the kernel-granted `ksu` domain after SELinux returns to
-enforcing. Completion is signalled by a boot-completed marker written into a
-world-writable app-cache subdir and polled by the app, with no root-shell sleep
-loop. The marker script waits for the late-load worker to finish restarting the
-manager and for KazeZygisk's detached zygote/system_server attach tracers to
-settle before hardening reloads the SUSFS guard LKM and relabels the work dir,
-preventing a race that could soft-reboot the device. Hardening output streams
-with elapsed timestamps through the same live log.
+loader (~0.8 s), then starts `libksud.so late-load` through `/system/bin/su`
+so it runs in the kernel-granted `ksu` root profile with a clean cgroup/env
+instead of the root payload's hijacked-daemon context (which stalled ~32 s in
+libksud daemonize). Completion is signalled by a boot-completed marker written
+into a world-writable app-cache subdir and polled by the app, with no
+root-shell sleep loop. The marker script waits for the late-load worker to
+finish restarting the manager and for KazeZygisk's detached zygote/system_server
+attach tracers to settle before hardening reloads the SUSFS guard LKM and
+relabels the work dir, preventing a race that could soft-reboot the device.
+Hardening output streams with elapsed timestamps through the same live log.
 KazeSU stealth mode is
 explicitly disabled so the KazeSU manager does not show “Not installed”.
 Before loading `kernelsu.ko`, handoff writes RebirthRoot's UID to KazeSU's
