@@ -377,6 +377,32 @@ final class SuManagerSupport {
         }
         return output.toString();
     }
+
+    /** Check whether KernelSU's su compatibility path grants root directly. */
+    static boolean probeSuRoot() {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/su", "-M", "-c", "id")
+                    .redirectErrorStream(true).start();
+            if (!p.waitFor(1800, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            java.io.InputStream in = p.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8").contains("uid=0");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Return true only if a fresh root-shell connection answers with uid=0. */
     static boolean probeRootShell() {
         Socket socket = new Socket();

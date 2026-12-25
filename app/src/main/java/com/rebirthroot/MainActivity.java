@@ -1008,12 +1008,16 @@ public class MainActivity extends AppCompatActivity {
             boolean shell = SuManagerSupport.probeRootShell();
             boolean ksu = engine.isKernelSuLoaded();
             boolean inMemory = engine.isPwnStageAlive();
-            boolean rooted = shell || ksu || inMemory
-                    || rootSticky
-                    || (rootConfirmed && !engine.isQuarantined());
+            boolean sticky = rootSticky || (rootConfirmed && !engine.isQuarantined());
+            boolean suRoot = false;
+            if (!shell && !ksu && !inMemory && !sticky) {
+                suRoot = SuManagerSupport.probeSuRoot();
+            }
+            boolean rooted = shell || ksu || inMemory || suRoot || sticky;
             boolean quarantined = engine.isQuarantined();
             String detail = shell ? "Root shell available"
                     : ksu ? "SU module loaded"
+                    : suRoot ? "SU root shell available"
                     : quarantined ? "No root — the last run was quarantined, reboot required"
                     : inMemory ? "In-memory root session (listener starting)"
                     : rootSticky ? "Root session retired"
