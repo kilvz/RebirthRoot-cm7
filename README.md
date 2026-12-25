@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.22-cm7** (versionCode 335) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.23-cm7** (versionCode 336) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -88,8 +88,11 @@ loader and immediately `exec`s `libksud.so late-load` in that same process, so
 late-load runs in the kernel-granted `ksu` domain after SELinux returns to
 enforcing. Completion is signalled by a boot-completed marker written into a
 world-writable app-cache subdir and polled by the app, with no root-shell sleep
-loop. Hardening output streams with elapsed timestamps through the same live
-log.
+loop. The marker script waits for the late-load worker to finish restarting the
+manager and for KazeZygisk's detached zygote/system_server attach tracers to
+settle before hardening reloads the SUSFS guard LKM and relabels the work dir,
+preventing a race that could soft-reboot the device. Hardening output streams
+with elapsed timestamps through the same live log.
 KazeSU stealth mode is
 explicitly disabled so the KazeSU manager does not show “Not installed”.
 Before loading `kernelsu.ko`, handoff writes RebirthRoot's UID to KazeSU's
@@ -172,7 +175,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.22-cm7 REBIRTH_VERSION_CODE=335 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.23-cm7 REBIRTH_VERSION_CODE=336 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

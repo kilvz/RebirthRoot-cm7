@@ -202,7 +202,20 @@ final class SuManagerSupport {
         // Touch both the legacy tmp marker and one inside a world-writable
         // app-cache subdir, so the app can poll for completion directly without
         // another root shell (SELinux is enforcing by the time late-load ends).
-        s.append("printf '%s\\n' '#!/system/bin/sh' 'touch /data/local/tmp/rebirthroot/late-load-done' ")
+        // Wait for the late-load process itself to finish (manager restart) and
+        // give KazeZygisk's detached zygote/system_server attach tracers time to
+        // finish before hardening reloads the SUSFS guard LKM / labels the work
+        // dir; otherwise hardening races the live attach and can kill system_server.
+        s.append("printf '%s\\n' '#!/system/bin/sh' ")
+                .append("'LOADER_PID=$PPID' ")
+                .append("'i=0' ")
+                .append("'while [ $i -lt 50 ]; do' ")
+                .append("'  kill -0 \"$LOADER_PID\" 2>/dev/null || break' ")
+                .append("'  sleep 0.1' ")
+                .append("'  i=$((i+1))' ")
+                .append("'done' ")
+                .append("'sleep 2' ")
+                .append("'touch /data/local/tmp/rebirthroot/late-load-done' ")
                 .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
                 .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
