@@ -2057,11 +2057,13 @@ public class MainActivity extends AppCompatActivity {
                             || result.contains("REBIRTH_SU_ALREADY_LOADED");
                     String lateScript = SuManagerSupport.buildLateLoadScript(
                             pkg, ksudPath, knownManager);
+                    boolean lateViaSu = false;
                     if (kazeSu && lateStarted) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load running in ksu domain");
                         setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
                     } else if (kazeSu && ksuLoadedAfterPreload) {
+                        lateViaSu = true;
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
                         result += executeRootScriptStreaming(lateScript, 45_000,
@@ -2071,8 +2073,8 @@ public class MainActivity extends AppCompatActivity {
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
                         result += runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
                     }
-                    boolean markerSeen = waitForLateMarker(cacheDir, 12_000, handoffStart);
-                    if (!markerSeen && kazeSu && ksuLoadedAfterPreload) {
+                    boolean markerSeen = waitForLateMarker(cacheDir, 15_000, handoffStart);
+                    if (!markerSeen && kazeSu && ksuLoadedAfterPreload && !lateViaSu) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load marker timeout — retrying via su");
                         result += executeRootScriptStreaming(lateScript, 45_000,

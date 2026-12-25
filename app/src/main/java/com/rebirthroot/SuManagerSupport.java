@@ -250,19 +250,17 @@ final class SuManagerSupport {
             s.append("else\n");
             s.append("  PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
             s.append("  if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
-            s.append("    KMI=\"${AVER}-${KVER}\"\n");
-            s.append("    FAST_OK=0\n");
             s.append("    RC=0\n");
             s.append("    if [ -x \"$H\" ]; then\n");
-            // Load the patched LKM and immediately hand off to libksud late-load
-            // in the same process. The kernel grants that process the ksu domain
-            // before re-enabling SELinux, so late-load keeps full access.
+            // Only load the module here; late-load is started through /system/bin/su
+            // from the app process, which puts libksud in a clean cgroup/env instead
+            // of the root payload's hijacked-daemon cgroup (where libksud's
+            // daemonize step stalled ~32s before starting late-load).
             s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" allow_shell=1 --exec \"$LIB\" late-load $ALLOW --kmi \"$KMI\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+            s.append("        \"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
             s.append("      else\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" --exec \"$LIB\" late-load $ALLOW --kmi \"$KMI\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+            s.append("        \"$H\" insmod \"$PATCHED\" 2>&1 || RC=$?\n");
             s.append("      fi\n");
-            s.append("      [ $RC -eq 0 ] && FAST_OK=1\n");
             s.append("    else\n");
             s.append("      if [ -n \"$ALLOW\" ]; then\n");
             s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
@@ -279,7 +277,6 @@ final class SuManagerSupport {
             s.append("      fi\n");
             s.append("    fi\n");
             s.append("    if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
-            s.append("    if [ \"$FAST_OK\" = \"1\" ] && [ $RC -eq 0 ]; then echo REBIRTH_SU_LATE_STARTED; fi\n");
             s.append("    echo REBIRTH_SU_PATCHED_RC=$RC\n");
             s.append("  fi\n");
             s.append("fi\n");
