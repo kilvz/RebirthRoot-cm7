@@ -659,6 +659,48 @@
                                     android:textSize="13sp" />
                             </LinearLayout>
 
+                            <TextView
+                                style="@style/FieldLabel"
+                                android:layout_marginTop="14dp"
+                                android:text="Patched LKM" />
+
+                            <FrameLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="6dp">
+
+                                <Spinner
+                                    android:id="@+id/spinnerLkm"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:background="@drawable/bg_input"
+                                    android:dropDownVerticalOffset="4dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="38dp"
+                                    android:popupBackground="@drawable/bg_popup"
+                                    android:spinnerMode="dropdown" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="end|center_vertical"
+                                    android:layout_marginEnd="14dp"
+                                    android:clickable="false"
+                                    android:focusable="false"
+                                    android:importantForAccessibility="no"
+                                    android:text="▾"
+                                    android:textColor="@color/text_secondary"
+                                    android:textSize="16sp" />
+                            </FrameLayout>
+
+                            <TextView
+                                android:id="@+id/lkmHint"
+                                style="@style/CardBody"
+                                android:layout_marginTop="4dp"
+                                android:text="Auto uses the detected manager. Override if the manager package/name is spoofed."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
+
                             <com.google.android.material.card.MaterialCardView
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"

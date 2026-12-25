@@ -315,6 +315,17 @@ public class MainActivity extends AppCompatActivity {
 
     private String suManagerId = "auto";
     private String suCustomPackage = "";
+    private static final String[] LKM_OVERRIDE_IDS = {
+            "auto", "kazesu", "bakasu", "kernelsu", "next"
+    };
+    private static final String[] LKM_OVERRIDE_LABELS = {
+            "Auto (from manager)",
+            "KazeSU patched LKM",
+            "BakaSU / ReSukiSU patched LKM",
+            "KernelSU patched LKM",
+            "KernelSU Next patched LKM"
+    };
+    private String lkmOverride = "auto";
     private String resolvedManagerPackage;
     private RootMethod rootMethod = RootMethod.DEFAULT;
 
@@ -365,12 +376,15 @@ public class MainActivity extends AppCompatActivity {
             suManagerId = "auto";
         }
         suCustomPackage = prefs.getString("su_custom_package", "");
+        lkmOverride = prefs.getString("lkm_override", "auto");
+        if (lkmOverrideIndex(lkmOverride) < 0) lkmOverride = "auto";
         rootMethod = RootMethod.fromId(
                 prefs.getString("root_method", RootMethod.DEFAULT.id));
 
         engine = EngineManager.get(this);
         setupDevice();
         setupSuManagerUi();
+        setupLkmOverrideUi();
         setupRootMethodUi();
         engine.setSelectedMethod(rootMethod.id);
         setupActions();
@@ -560,6 +574,56 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private static int lkmOverrideIndex(String id) {
+        for (int i = 0; i < LKM_OVERRIDE_IDS.length; i++) {
+            if (LKM_OVERRIDE_IDS[i].equals(id)) return i;
+        }
+        return -1;
+    }
+
+    private SuManagerSupport.ManagerKind effectiveManagerKind(String pkg) {
+        if ("kazesu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.KAZESU;
+        if ("bakasu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.BAKASU;
+        if ("kernelsu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.KERNELSU;
+        if ("next".equals(lkmOverride)) return SuManagerSupport.ManagerKind.NEXT;
+        return SuManagerSupport.managerKind(this, pkg);
+    }
+
+    private void setupLkmOverrideUi() {
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, LKM_OVERRIDE_LABELS);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        b.spinnerLkm.setAdapter(adapter);
+        b.spinnerLkm.setSelection(Math.max(0, lkmOverrideIndex(lkmOverride)), false);
+        b.spinnerLkm.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                String selected = LKM_OVERRIDE_IDS[position];
+                if (!selected.equals(lkmOverride)) {
+                    lkmOverride = selected;
+                    prefs.edit().putString("lkm_override", selected).apply();
+                    renderAll();
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+    }
+
+    private void renderLkmOverrideUi() {
+        if (b == null) return;
+        int idx = Math.max(0, lkmOverrideIndex(lkmOverride));
+        if (b.spinnerLkm.getSelectedItemPosition() != idx) {
+            b.spinnerLkm.setSelection(idx, false);
+        }
+        boolean locked = handoffInProgress || (rootDetected && (engine.isKernelSuLoaded() || suRootAvailable));
+        b.spinnerLkm.setEnabled(!locked);
+        b.spinnerLkm.setAlpha(locked ? 0.45f : 1f);
+        b.lkmHint.setAlpha(locked ? 0.45f : 1f);
+    }
+
     private void setupRootMethodUi() {
         b.spinnerRootMethod.setAdapter(new RootMethodAdapter());
         b.spinnerRootMethod.setSelection(RootMethod.indexOf(rootMethod.id), false);
@@ -616,7 +680,7 @@ public class MainActivity extends AppCompatActivity {
             setHardeningMode("manual");
             String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
             String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
-            SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
+            SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
             String script = kind == SuManagerSupport.ManagerKind.KAZESU
                     ? buildManualHardenScript(ksud, false, true)
                     : buildGenericHardenScript(ksud, SuManagerSupport.supportsAvcSpoof(kind));
@@ -951,6 +1015,7 @@ public class MainActivity extends AppCompatActivity {
         renderShizukuState();
         renderSuStatus();
         renderCustomManagerRow();
+        renderLkmOverrideUi();
         if (b.homeContainer.getVisibility() == View.VISIBLE) {
             renderExploitReadiness();
             renderExploitButton();
@@ -1537,7 +1602,7 @@ public class MainActivity extends AppCompatActivity {
         }
         b.handoffStatus.setText(status);
         b.handoffDetail.setText(detail);
-        boolean kazeSu = SuManagerSupport.managerKind(this, pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSu = effectiveManagerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         if (b.switchAutoHardening.isChecked() != autoHardening) {
             b.switchAutoHardening.setChecked(autoHardening);
         }
@@ -1569,7 +1634,7 @@ public class MainActivity extends AppCompatActivity {
         if (b == null) return;
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
-        boolean kazeSu = SuManagerSupport.managerKind(this, pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSu = effectiveManagerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         // SUSFS guard LKM and manual SELinux-label patching are KazeSU-only.
         b.btnHardenApply.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
         b.btnHardenManual.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
@@ -1951,7 +2016,7 @@ public class MainActivity extends AppCompatActivity {
         renderHardeningCard();
         final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
-        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
+        final SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
         new Thread(() -> {
             String out = applyHardeningNow("susfs", ksudPath, false, kind);
             String marker = kind == SuManagerSupport.ManagerKind.KAZESU
@@ -2046,7 +2111,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable ignored) {}
             new File(lateDir, "late-load-done").delete();
         } catch (Throwable ignored) {}
-        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
+        final SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
         final boolean officialKsu = kind == SuManagerSupport.ManagerKind.KERNELSU;

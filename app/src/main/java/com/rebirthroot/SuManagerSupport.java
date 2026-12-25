@@ -78,6 +78,31 @@ final class SuManagerSupport {
             } catch (Throwable ignored) {
             }
         }
+        // Fallback for spoofed/renamed manager packages: match by app label.
+        try {
+            for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                String pkg = ai.packageName;
+                if (pkg == null || pkg.equals(context.getPackageName())) continue;
+                String label = appLabel(context, pkg).toLowerCase(Locale.US);
+                if ("auto".equals(id)) {
+                    if (label.contains("kazesu") || label.contains("bakasu")
+                            || label.contains("resukisu") || label.contains("sukisu")
+                            || label.contains("kernelsu") || label.contains("ksu next")) {
+                        return pkg;
+                    }
+                } else if ("bakasu".equals(id)
+                        && (label.contains("bakasu") || label.contains("resukisu")
+                        || label.contains("sukisu"))) {
+                    return pkg;
+                } else if ("kernelsu".equals(id)
+                        && label.contains("kernelsu") && !label.contains("next")) {
+                    return pkg;
+                } else if ("kazesu".equals(id) && label.contains("kazesu")) {
+                    return pkg;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return null;
     }
 
