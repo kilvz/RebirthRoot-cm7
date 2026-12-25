@@ -150,7 +150,9 @@ public class MainActivity extends AppCompatActivity {
     private final StringBuilder liveHandoffLog = new StringBuilder();
     private long lastLiveLogPostAt;
     private String hardeningMode = "susfs";
-    private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
+    private static final String KAZESU_HARDEN_DEFAULT = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
+    private static final String GENERIC_HARDEN_DEFAULT = "Generic hardening: enables selinux_hide, removes stale KazeZygisk leftovers, and restores SELinux enforcing. Apply it automatically with the Handoff checkbox.";
+    private String hardeningStatusText = KAZESU_HARDEN_DEFAULT;
 
     private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
         StringBuilder s = new StringBuilder();
@@ -1545,9 +1547,14 @@ public class MainActivity extends AppCompatActivity {
         boolean controlsEnabled = !handoffInProgress && !assigned;
         b.switchAutoHardening.setEnabled(controlsEnabled);
         b.switchAutoHardening.setAlpha(controlsEnabled ? 1f : 0.45f);
-        b.handoffHardenMethodGroup.setAlpha(autoHardening && controlsEnabled ? 1f : 0.45f);
-        b.radioHardenSusfs.setEnabled(controlsEnabled && autoHardening && kazeSu);
-        b.radioHardenManual.setEnabled(controlsEnabled && autoHardening);
+        b.switchAutoHardening.setText(kazeSu
+                ? "Apply hardening when assigning root"
+                : "Apply generic hardening when assigning root");
+        // SUSFS / Manual SELinux-label hardening are KazeSU-only paths.
+        b.handoffHardenMethodGroup.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
+        b.handoffHardenMethodGroup.setAlpha(kazeSu && autoHardening && controlsEnabled ? 1f : 0.45f);
+        b.radioHardenSusfs.setEnabled(kazeSu && controlsEnabled && autoHardening);
+        b.radioHardenManual.setEnabled(kazeSu && controlsEnabled && autoHardening);
         if (handoffInProgress) {
             b.btnHandoffRoot.setText("Assigning…");
         } else if (assigned) {
@@ -1563,14 +1570,22 @@ public class MainActivity extends AppCompatActivity {
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        // SUSFS guard LKM and manual SELinux-label patching are KazeSU-only.
+        b.btnHardenApply.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
+        b.btnHardenManual.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
         b.btnHardenApply.setEnabled(enabled && kazeSu);
-        b.btnHardenManual.setEnabled(enabled);
+        b.btnHardenManual.setEnabled(enabled && kazeSu);
         b.btnHardenDisableAdb.setEnabled(enabled);
         b.btnHardenEnableAdb.setEnabled(enabled);
         if (hardeningBusy) {
             b.hardeningStatus.setText("Running root fixes…");
         } else if (!rootDetected) {
             b.hardeningStatus.setText("Root required — run Exploit and assign root first.");
+        } else if (!kazeSu && (hardeningStatusText == null
+                || hardeningStatusText.isEmpty()
+                || hardeningStatusText.equals(KAZESU_HARDEN_DEFAULT)
+                || hardeningStatusText.contains("SUSFS_HARDEN_DONE"))) {
+            b.hardeningStatus.setText(GENERIC_HARDEN_DEFAULT);
         } else {
             b.hardeningStatus.setText(hardeningStatusText);
         }
