@@ -47,7 +47,7 @@ public final class EngineManager {
     public static final int ROOT_SHELL_PORT = 14444;
     public static final int SHIZUKU_REQUEST_CODE = 4107;
 
-    private static final int CHUNK_SIZE = 32 * 1024;
+    private static final int CHUNK_SIZE = 256 * 1024;
     private static EngineManager instance;
 
     private final Context app;

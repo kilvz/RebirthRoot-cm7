@@ -102,31 +102,90 @@ final class SuManagerSupport {
         return pkg;
     }
 
-    /**
-     * Stage 1 of handoff: load the bundled patched kernelsu.ko when no module
-     * is loaded yet. Gated to android14-6.1 so other profiles keep using the
-     * manager's embedded module.
-     */
-    static String buildPreloadKernelsuScript(String selectedPackage, int appUid) {
+    static String shellQuote(String value) {
+        if (value == null) return "''";
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    static String resolveKsudPath(Context context, String pkg) {
+        if (context == null || pkg == null || pkg.isEmpty()) return null;
+        try {
+            android.content.pm.ApplicationInfo ai =
+                    context.getPackageManager().getApplicationInfo(pkg, 0);
+            if (ai.nativeLibraryDir != null) {
+                java.io.File lib = new java.io.File(ai.nativeLibraryDir, "libksud.so");
+                if (lib.isFile()) return lib.getAbsolutePath();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static void appendLibksudLookup(StringBuilder s, String var, String selectedPackage,
+                                    String ksudPath) {
+        if (ksudPath != null && !ksudPath.isEmpty()) {
+            s.append(var).append('=').append(shellQuote(ksudPath)).append('\n');
+        } else {
+            s.append(var).append("=$(find /data/app -path '*/").append(selectedPackage)
+                    .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+        }
+    }
+
+    static String ksudPrelude(String ksudPath) {
         StringBuilder s = new StringBuilder();
-        s.append("H=").append(EngineManager.SU_HELPER_PATH).append('\n');
-        s.append("chmod 755 \"$H\" 2>/dev/null\n");
-        // Write allowlist + feature config before loading the module so the
-        // kernel's init-time loader sees RebirthRoot as an allowed root app,
-        // su_compat + selinux_hide enabled, and avc_spoof off.
-        s.append("\"$H\" allowlist-add com.rebirthroot ").append(appUid).append(" >/dev/null 2>&1\n");
-        s.append("\"$H\" feature-set 0 1 >/dev/null 2>&1\n");
-        s.append("\"$H\" feature-set 4 1 >/dev/null 2>&1\n");
-        s.append("\"$H\" feature-set 10003 0 >/dev/null 2>&1\n");
-        s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
-                .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+        if (ksudPath != null && !ksudPath.isEmpty()) {
+            s.append("KSUD=").append(shellQuote(ksudPath)).append('\n');
+        } else {
+            s.append("KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+            s.append("[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n");
+            s.append("[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n");
+        }
+        return s.toString();
+    }
+
+    /**
+     * Stage 1 of handoff: copy the pre-extracted helper/LKMs from the app cache
+     * with the live root shell, write allowlist+feature config, and load the
+     * bundled patched kernelsu.ko when no module is loaded yet.
+     */
+    static String buildPreloadKernelsuScript(String selectedPackage, int appUid,
+                                             String cacheDir, String ksudPath) {
+        StringBuilder s = new StringBuilder();
+        s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
+        s.append("D=/data/local/tmp/rebirthroot\n");
+        s.append("mkdir -p \"$D\" 2>/dev/null\n");
+        s.append("MISS=0\n");
+        s.append("H=\"$D/rebirth_su\"\n");
+        s.append("if [ -s \"$CACHE/rebirth_su\" ]; then\n");
+        s.append("  cp \"$CACHE/rebirth_su\" \"$H\" 2>/dev/null || MISS=1\n");
+        s.append("  chmod 755 \"$H\" 2>/dev/null\n");
+        s.append("else MISS=1; fi\n");
+        s.append("[ -x \"$H\" ] || MISS=1\n");
+        s.append("for f in android14-6.1_kernelsu.ko android14-6.1_susfs_guard_lkm.ko; do\n");
+        s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
+        s.append("  if [ -s \"$C\" ]; then\n");
+        s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
+        s.append("    chmod 644 \"$T\" 2>/dev/null\n");
+        s.append("  else MISS=1; fi\n");
+        s.append("  [ -s \"$T\" ] || MISS=1\n");
+        s.append("done\n");
+        s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
+        // Write allowlist + feature config once before loading the module so the
+        // kernel's init-time loader sees RebirthRoot allowed, su_compat and
+        // selinux_hide enabled, and avc_spoof off.
+        s.append("[ -x \"$H\" ] && \"$H\" prepare ").append(appUid).append(" >/dev/null 2>&1\n");
+        appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("echo REBIRTH_SU_LIB=$LIB\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
-        s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
-        s.append("ALLOW=\"\"\n");
-        s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+        s.append("if echo ").append(shellQuote(selectedPackage)).append(" | grep -q '^com\\.kazesu\\.manager'; then\n");
+        s.append("  ALLOW=\"--allow-shell\"\n");
+        s.append("else\n");
+        s.append("  HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+        s.append("  ALLOW=\"\"\n");
+        s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+        s.append("fi\n");
         s.append("echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
         s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
@@ -151,22 +210,25 @@ final class SuManagerSupport {
      * and restarts the manager). Pass the real manager package so the final
      * `am start -n <pkg>/...` works.
      */
-    static String buildLateLoadScript(String selectedPackage) {
+    static String buildLateLoadScript(String selectedPackage, String ksudPath) {
         StringBuilder s = new StringBuilder();
-        s.append("H=").append(EngineManager.SU_HELPER_PATH).append('\n');
-        s.append("chmod 755 \"$H\" 2>/dev/null\n");
-        s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
-                .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+        appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
-        s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
-        s.append("ALLOW=\"\"\n");
-        s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
         s.append("PKG=").append(selectedPackage).append('\n');
         s.append("OLDPID=$(pidof \"$PKG\" 2>/dev/null)\n");
-        s.append("\"$H\" feature-set 0 1\n");
-        s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
+        // Pass --allow-shell only when the manager supports it; avoid a
+        // `late-load --help` subprocess spawn on every handoff by trying the
+        // known KazeSU flag layout directly.
+        s.append("if echo \"$PKG\" | grep -q '^com\\.kazesu\\.manager'; then\n");
+        s.append("  ALLOW=\"--allow-shell\"\n");
+        s.append("else\n");
+        s.append("  HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+        s.append("  ALLOW=\"\"\n");
+        s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+        s.append("fi\n");
+        s.append("if echo \"$PKG\" | grep -q '^com\\.kazesu\\.manager'; then\n");
         s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
         s.append("else\n");
         s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");

@@ -142,156 +142,126 @@ public class MainActivity extends AppCompatActivity {
     private boolean reducingLoad;
     private boolean handoffInProgress;
     private String handoffProgressText = "";
+    private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
     private boolean hardeningBusy;
     private String hardeningMode = "susfs";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
-    private static final String HARDEN_SCRIPT =
-            "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
-            "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
-            "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
-            "if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n" +
-            "echo \"ksud=$KSUD\"\n" +
-            "\n" +
-            "# Manual mode: stop SUSFS and its sus_path hook, then hide by SELinux label.\n" +
-            "\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n" +
-            "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n" +
-            "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
-            "\"$KSUD\" susfs module remove >/dev/null 2>&1\n" +
-            "\"$KSUD\" susfs unload >/dev/null 2>&1\n" +
-            "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
-            "\"$KSUD\" stealth disable 2>&1\n" +
-            "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
-            "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
-            "\"$KSUD\" feature save >/dev/null 2>&1\n" +
-            "\"$KSUD\" kazezygisk on 2>&1\n" +
-            "\n" +
-            "# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n" +
-            "if [ -d /data/system/kazezygisk ]; then\n" +
-            "  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n" +
-            "fi\n" +
-            "# Re-apply the label after KazeSU recreates the dir on boot.\n" +
-            "mkdir -p /data/adb/modules/kazezygisk_hide\n" +
-            "rm -f /data/adb/modules/kazezygisk_hide/post-fs-data.sh \\\n" +
-            "  /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko \\\n" +
-            "  /data/adb/modules/kazezygisk_hide/load.log\n" +
-            "cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n" +
-            "id=kazezygisk_hide\n" +
-            "name=KazeZygisk dir relabel\n" +
-            "version=v1\n" +
-            "versionCode=1\n" +
-            "author=RebirthRoot\n" +
-            "description=Relabel /data/system/kazezygisk so untrusted apps cannot stat it\n" +
-            "PROP\n" +
-            "cat > /data/adb/modules/kazezygisk_hide/service.sh <<'SVC'\n" +
-            "#!/system/bin/sh\n" +
-            "i=0\n" +
-            "while [ $i -lt 30 ]; do\n" +
-            "  [ -d /data/system/kazezygisk ] && break\n" +
-            "  sleep 1\n" +
-            "  i=$((i+1))\n" +
-            "done\n" +
-            "chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>/dev/null\n" +
-            "SVC\n" +
-            "chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n" +
-            "chmod 755 /data/adb/modules/kazezygisk_hide/service.sh\n" +
-            "\n" +
-            "# Restore SELinux enforcing (the exploit clears it for the ptrace handoff).\n" +
-            "setenforce 1 2>&1\n" +
-            "echo \"enforce=$(getenforce)\"\n" +
-            "ls -ldZ /data/system/kazezygisk 2>&1\n" +
-            "echo HARDEN_DONE\n";
+    private static String buildManualHardenScript(String ksudPath, boolean auto,
+                                                  boolean ensureZygisk) {
+        StringBuilder s = new StringBuilder();
+        s.append(SuManagerSupport.ksudPrelude(ksudPath));
+        s.append("if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n");
+        s.append("AUTO=").append(auto ? "1" : "0").append("\n");
+        s.append("LKM=").append(EngineManager.SUSFS_LKM_PATH).append("\n");
+        s.append("# Manual mode: stop SUSFS and its sus_path hook, then hide by SELinux label.\n");
+        s.append("if [ \"$AUTO\" = ").append(SuManagerSupport.shellQuote("0")).append(" ] || [ ! -f /data/adb/ksu/.rebirth_susfs_cleanup ]; then\n");
+        s.append("  \"$KSUD\" susfs autoload disable >/dev/null 2>&1\n");
+        s.append("  \"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
+        s.append("  \"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n");
+        s.append("  \"$KSUD\" susfs module remove >/dev/null 2>&1\n");
+        s.append("  touch /data/adb/ksu/.rebirth_susfs_cleanup 2>/dev/null\n");
+        s.append("fi\n");
+        s.append("if [ -d /sys/module/susfs_guard_lkm ]; then \"$KSUD\" susfs unload >/dev/null 2>&1; fi\n");
+        // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
+        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
+        s.append("if [ \"$AUTO\" = \"0\" ]; then\n");
+        s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
+        s.append("  \"$KSUD\" feature set selinux_hide 1 2>&1\n");
+        s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
+        s.append("fi\n");
+        if (ensureZygisk) s.append("\"$KSUD\" kazezygisk on 2>&1\n");
+        s.append("\n");
+        s.append("# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n");
+        s.append("if [ -d /data/system/kazezygisk ]; then\n");
+        s.append("  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n");
+        s.append("fi\n");
+        s.append("MOD=/data/adb/modules/kazezygisk_hide\n");
+        s.append("if ! grep -q '^version=v1$' \"$MOD/module.prop\" 2>/dev/null; then\n");
+        s.append("  mkdir -p \"$MOD\"\n");
+        s.append("  rm -f \"$MOD/post-fs-data.sh\" \"$MOD/android14-6.1_susfs_guard_lkm.ko\" \"$MOD/load.log\"\n");
+        s.append("  cat > \"$MOD/module.prop\" <<'PROP'\n");
+        s.append("id=kazezygisk_hide\nname=KazeZygisk dir relabel\nversion=v1\nversionCode=1\nauthor=RebirthRoot\ndescription=Relabel /data/system/kazezygisk so untrusted apps cannot stat it\nPROP\n");
+        s.append("  cat > \"$MOD/service.sh\" <<'SVC'\n");
+        s.append("#!/system/bin/sh\ni=0\nwhile [ $i -lt 30 ]; do\n  [ -d /data/system/kazezygisk ] && break\n  sleep 1\n  i=$((i+1))\ndone\nchcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>/dev/null\nSVC\n");
+        s.append("  chmod 644 \"$MOD/module.prop\"\n  chmod 755 \"$MOD/service.sh\"\n");
+        s.append("fi\n");
+        s.append("# Restore SELinux enforcing (the exploit clears it for the ptrace handoff).\n");
+        s.append("setenforce 1 2>&1\n");
+        s.append("echo \"enforce=$(getenforce)\"\n");
+        s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("echo HARDEN_DONE\n");
+        return s.toString();
+    }
 
-    private static String buildSusfsHardenScript(String cacheLkmPath) {
-        String quotedCache = cacheLkmPath == null ? "" : cacheLkmPath.replace("'", "'\\''");
-        return "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
-                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
-                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
-                "if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n" +
-                "echo \"ksud=$KSUD\"\n" +
-                "LKM=" + EngineManager.SUSFS_LKM_PATH + "\n" +
-                "if [ ! -s \"$LKM\" ]; then\n" +
-                "  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n" +
-                "  cp '" + quotedCache + "' \"$LKM\" 2>&1\n" +
-                "  chmod 644 \"$LKM\" 2>/dev/null\n" +
-                "fi\n" +
-                "if [ ! -s \"$LKM\" ]; then\n" +
-                "  echo 'SUSFS_HARDEN: patched LKM missing'\n" +
-                "  echo SUSFS_HARDEN_DONE\n" +
-                "  exit 0\n" +
-                "fi\n" +
-                "echo \"lkm_sha256=$(sha256sum \"$LKM\" 2>/dev/null | cut -d' ' -f1)\"\n" +
-                "\n" +
-                "# SUSFS mode: load the bundled guard LKM with create_gate ABI fix.\n" +
-                "# Keep KazeSU's old embedded autoload/module from loading the crashing build.\n" +
-                "\"$KSUD\" susfs autoload disable 2>&1\n" +
-                "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n" +
-                "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n" +
-                "\"$KSUD\" susfs module remove 2>&1\n" +
-                "if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n" +
-                "  \"$KSUD\" susfs unload 2>&1\n" +
-                "fi\n" +
-                "\"$KSUD\" insmod \"$LKM\" 2>&1\n" +
-                "i=0\n" +
-                "while [ $i -lt 25 ]; do\n" +
-                "  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n" +
-                "  sleep 0.2\n" +
-                "  i=$((i+1))\n" +
-                "done\n" +
-                "\"$KSUD\" susfs status 2>&1\n" +
-                "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n" +
-                "# Stealth hides the manager flag from KazeSU itself (UI shows Not installed).\n" +
-                "\"$KSUD\" stealth disable 2>&1\n" +
-                "\"$KSUD\" feature set avc_spoof 0 2>&1\n" +
-                "\"$KSUD\" feature set selinux_hide 1 2>&1\n" +
-                "\"$KSUD\" feature save >/dev/null 2>&1\n" +
-                "\"$KSUD\" kazezygisk on 2>&1\n" +
-                "\n" +
-                "# Restore KazeZygisk's own system_file label if it was relabelled manually.\n" +
-                "[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n" +
-                "\n" +
-                "# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n" +
-                "rm -rf /data/adb/modules/kazezygisk_hide\n" +
-                "mkdir -p /data/adb/modules/kazezygisk_hide\n" +
-                "cp \"$LKM\" /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n" +
-                "chmod 644 /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n" +
-                "cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n" +
-                "id=kazezygisk_hide\n" +
-                "name=KazeZygisk SUSFS hide\n" +
-                "version=v2\n" +
-                "versionCode=2\n" +
-                "author=RebirthRoot\n" +
-                "description=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\n" +
-                "PROP\n" +
-                "cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n" +
-                "#!/system/bin/sh\n" +
-                "LOG=/data/adb/modules/kazezygisk_hide/load.log\n" +
-                "KSUD=/data/adb/ksu/bin/ksud\n" +
-                "[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n" +
-                "[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
-                "[ -z \"$KSUD\" ] && exit 0\n" +
-                "\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n" +
-                "# Replace any auto-loaded guard LKM with the patched build before sus_path is used.\n" +
-                "if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n" +
-                "  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\n" +
-                "fi\n" +
-                "\"$KSUD\" insmod /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko >> \"$LOG\" 2>&1\n" +
-                "i=0\n" +
-                "while [ $i -lt 25 ]; do\n" +
-                "  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n" +
-                "  sleep 0.2\n" +
-                "  i=$((i+1))\n" +
-                "done\n" +
-                "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\n" +
-                "SVC\n" +
-                "chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n" +
-                "chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n" +
-                "\n" +
-                "setenforce 1 2>&1\n" +
-                "echo \"enforce=$(getenforce)\"\n" +
-                "ls -ldZ /data/system/kazezygisk 2>&1\n" +
-                "echo SUSFS_HARDEN_DONE\n";
+    private static String buildSusfsHardenScript(String cacheLkmPath, String ksudPath,
+                                                 boolean auto, boolean ensureZygisk) {
+        StringBuilder s = new StringBuilder();
+        s.append(SuManagerSupport.ksudPrelude(ksudPath));
+        s.append("if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n");
+        s.append("AUTO=").append(auto ? "1" : "0").append("\n");
+        s.append("LKM=").append(EngineManager.SUSFS_LKM_PATH).append("\n");
+        s.append("if [ ! -s \"$LKM\" ]; then\n");
+        s.append("  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
+        s.append("  cp ").append(SuManagerSupport.shellQuote(cacheLkmPath == null ? "" : cacheLkmPath)).append(" \"$LKM\" 2>/dev/null\n");
+        s.append("  chmod 644 \"$LKM\" 2>/dev/null\n");
+        s.append("fi\n");
+        s.append("if [ ! -s \"$LKM\" ]; then\n");
+        s.append("  echo 'SUSFS_HARDEN: patched LKM missing'\n");
+        s.append("  echo SUSFS_HARDEN_DONE\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        s.append("# SUSFS mode: load the bundled guard LKM with create_gate ABI fix.\n");
+        s.append("if [ \"$AUTO\" = \"0\" ] || [ ! -f /data/adb/ksu/.rebirth_susfs_cleanup ]; then\n");
+        s.append("  \"$KSUD\" susfs autoload disable 2>&1\n");
+        s.append("  \"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
+        s.append("  \"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n");
+        s.append("  \"$KSUD\" susfs module remove 2>&1\n");
+        s.append("  touch /data/adb/ksu/.rebirth_susfs_cleanup 2>/dev/null\n");
+        s.append("fi\n");
+        s.append("if [ -d /sys/module/susfs_guard_lkm ]; then \"$KSUD\" susfs unload 2>&1; fi\n");
+        s.append("\"$KSUD\" insmod \"$LKM\" 2>&1\n");
+        s.append("i=0\n");
+        s.append("while [ $i -lt 100 ]; do\n");
+        s.append("  [ -d /sys/module/susfs_guard_lkm ] && break\n");
+        s.append("  sleep 0.05\n");
+        s.append("  i=$((i+1))\n");
+        s.append("done\n");
+        s.append("echo \"susfs_loaded=$([ -d /sys/module/susfs_guard_lkm ] && echo true || echo false)\"\n");
+        s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
+        // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
+        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
+        s.append("if [ \"$AUTO\" = \"0\" ]; then\n");
+        s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
+        s.append("  \"$KSUD\" feature set selinux_hide 1 2>&1\n");
+        s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
+        s.append("fi\n");
+        if (ensureZygisk) s.append("\"$KSUD\" kazezygisk on 2>&1\n");
+        s.append("\n");
+        s.append("# Restore KazeZygisk's own system_file label if it was relabelled manually.\n");
+        s.append("[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n");
+        s.append("\n");
+        s.append("# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n");
+        s.append("MOD=/data/adb/modules/kazezygisk_hide\n");
+        s.append("if ! grep -q '^version=v2$' \"$MOD/module.prop\" 2>/dev/null; then\n");
+        s.append("  rm -rf \"$MOD\"\n  mkdir -p \"$MOD\"\n");
+        s.append("  cat > \"$MOD/module.prop\" <<'PROP'\n");
+        s.append("id=kazezygisk_hide\nname=KazeZygisk SUSFS hide\nversion=v2\nversionCode=2\nauthor=RebirthRoot\ndescription=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\nPROP\n");
+        s.append("  cat > \"$MOD/post-fs-data.sh\" <<'SVC'\n");
+        s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\nSVC\n");
+        s.append("  chmod 644 \"$MOD/module.prop\"\n  chmod 755 \"$MOD/post-fs-data.sh\"\n");
+        s.append("fi\n");
+        s.append("if [ -s \"$LKM\" ]; then\n");
+        s.append("  cp \"$LKM\" \"$MOD/android14-6.1_susfs_guard_lkm.ko\"\n");
+        s.append("  chmod 644 \"$MOD/android14-6.1_susfs_guard_lkm.ko\"\n");
+        s.append("fi\n");
+        s.append("\n");
+        s.append("setenforce 1 2>&1\n");
+        s.append("echo \"enforce=$(getenforce)\"\n");
+        s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("echo SUSFS_HARDEN_DONE\n");
+        return s.toString();
     }
 
     private static final String ADB_OFF_SCRIPT =
@@ -610,8 +580,11 @@ public class MainActivity extends AppCompatActivity {
         b.btnHardenApply.setOnClickListener(v -> runSusfsHardening());
         b.btnHardenManual.setOnClickListener(v -> {
             setHardeningMode("manual");
+            String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+            String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
             runHardeningScript("Manual patch", "HARDEN_DONE",
-                    "Manual SELinux patch applied", HARDEN_SCRIPT, 45_000);
+                    "Manual SELinux patch applied",
+                    buildManualHardenScript(ksud, false, true), 45_000);
         });
         b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
@@ -1485,7 +1458,9 @@ public class MainActivity extends AppCompatActivity {
             detail = "Run Exploit first, then assign the root session to " + label + ".";
         } else if (loaded) {
             status = "Root assigned";
-            detail = label + " is managing the active root session.";
+            detail = label + " is managing the active root session."
+                    + (lastHandoffDurationMs >= 0
+                    ? " Last handoff: " + lastHandoffDurationMs + " ms." : "");
         } else if (engine.isPwnStageAlive()) {
             // pwn_stage parks forever after PWN_SUCCESS, so the in-memory
             // listener has to be stopped by the process exiting on attach.
@@ -1520,15 +1495,33 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private File extractSusfsLkmAsset() throws Exception {
-        File out = new File(getCacheDir(), EngineManager.SUSFS_LKM_ASSET);
-        try (InputStream in = getAssets().open(EngineManager.SUSFS_LKM_ASSET);
+    private File extractAssetToCache(String assetName, boolean force) throws Exception {
+        File out = new File(getCacheDir(), assetName);
+        if (!force && out.isFile() && out.length() > 0) return out;
+        try (InputStream in = getAssets().open(assetName);
              FileOutputStream os = new FileOutputStream(out)) {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = in.read(buffer)) > 0) os.write(buffer, 0, read);
         }
         return out;
+    }
+
+    private void stageAllAssetsToCache() throws Exception {
+        int staged = prefs == null ? -1 : prefs.getInt("staged_asset_version", -1);
+        boolean force = staged != BuildConfig.VERSION_CODE;
+        extractAssetToCache("rebirth_su", force);
+        extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, force);
+        extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, force);
+        if (force && prefs != null) {
+            prefs.edit().putInt("staged_asset_version", BuildConfig.VERSION_CODE).apply();
+        }
+    }
+
+    private File extractSusfsLkmAsset() throws Exception {
+        int staged = prefs == null ? -1 : prefs.getInt("staged_asset_version", -1);
+        return extractAssetToCache(EngineManager.SUSFS_LKM_ASSET,
+                staged != BuildConfig.VERSION_CODE);
     }
 
     private static boolean rootScriptFailed(String out) {
@@ -1610,38 +1603,34 @@ public class MainActivity extends AppCompatActivity {
 
     /**
      * Runs the selected hide mode with whichever root transport is alive.
-     * Used both automatically during handoff (before Shizuku service is
-     * retired) and by the Hardening card buttons.
+     * Auto mode (handoff) skips steps already handled by preload and leaves
+     * KazeZygisk repair to the background thread so Assign root finishes fast.
      */
-    private String applyHardeningNow(String mode) {
+    private String applyHardeningNow(String mode, String ksudPath, boolean auto) {
         try {
             if ("manual".equals(mode)) {
-                return executeRootScript(HARDEN_SCRIPT, 45_000);
+                return executeRootScript(buildManualHardenScript(ksudPath, auto, !auto), 45_000);
             }
             File cached = extractSusfsLkmAsset();
-            // Best effort: Shizuku pushes the asset while the service is alive;
-            // the script also copies the cached file if the service is gone.
-            engine.installSusfsLkmBlocking();
-            return executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath()),
-                    50_000);
+            if (!auto) engine.installSusfsLkmBlocking();
+            return executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath(),
+                    ksudPath, auto, !auto), 50_000);
         } catch (Throwable t) {
             return "Error: " + t;
         }
     }
 
-    private String buildKazeZygiskEnsureScript() {
-        return "KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n" +
-                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n" +
-                "[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n" +
+    private String buildKazeZygiskEnsureScript(String ksudPath) {
+        return SuManagerSupport.ksudPrelude(ksudPath) +
                 "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_ENSURE_NO_KSUD; exit 0; fi\n" +
                 "\"$KSUD\" kazezygisk on 2>&1\n" +
                 "echo KAZEZYGISK_ENSURE_DONE\n";
     }
 
-    private void scheduleKazeZygiskEnsure() {
+    private void scheduleKazeZygiskEnsure(String ksudPath) {
         new Thread(() -> {
-            try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
-            String out = executeRootScript(buildKazeZygiskEnsureScript(), 45_000);
+            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+            String out = executeRootScript(buildKazeZygiskEnsureScript(ksudPath), 45_000);
             String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
             if (clean.length() > 400) clean = clean.substring(clean.length() - 400);
             final String text = clean;
@@ -1667,8 +1656,10 @@ public class MainActivity extends AppCompatActivity {
         setHardeningMode("susfs");
         hardeningBusy = true;
         renderHardeningCard();
+        final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         new Thread(() -> {
-            String out = applyHardeningNow("susfs");
+            String out = applyHardeningNow("susfs", ksudPath, false);
             finishHardening("SUSFS hardening", "SUSFS_HARDEN_DONE",
                     "SUSFS hardening applied", out);
         }, "rebirth-hardening-susfs").start();
@@ -1727,33 +1718,41 @@ public class MainActivity extends AppCompatActivity {
         }
         if (engine.isKernelSuLoaded()) return;
         final String label = SuManagerSupport.packageLabel(pkg);
+        final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
+        final String cacheDir = getCacheDir().getAbsolutePath();
         handoffInProgress = true;
-        handoffProgressText = "Installing helper and patched LKM assets…";
+        handoffProgressText = "Staging helper and patched LKMs…";
         renderHandoffCard();
 
         new Thread(() -> {
+            final long handoffStart = SystemClock.elapsedRealtime();
+            long tStage = 0;
+            long tPreload = 0;
+            long tLate = 0;
             String result = "";
             String suResult = "";
             String hardeningResult = "";
             boolean loaded = false;
             try {
-                if (!engine.installSuHelperBlocking()) {
-                    result = "REBIRTH_SU_HELPER_FAILED\n";
-                } else {
-                    // Push both LKMs while Shizuku is still connected so later
-                    // Hardening button taps never need Shizuku or an app su grant.
+                stageAllAssetsToCache();
+                tStage = SystemClock.elapsedRealtime();
+                result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
+                        pkg, android.os.Process.myUid(), cacheDir, ksudPath), 15_000);
+                if (result.contains("REBIRTH_SU_STAGE_MISSING")) {
+                    // Fallback if the root shell could not read the app cache.
+                    engine.installSuHelperBlocking();
                     engine.installKernelsuLkmBlocking();
                     engine.installSusfsLkmBlocking();
-                    setHandoffProgress("Loading patched kernelsu.ko…");
-                    result += runHandoffScript(
-                            SuManagerSupport.buildPreloadKernelsuScript(
-                                    pkg, android.os.Process.myUid()), 15_000);
-                    if (!result.contains("REBIRTH_SU_NO_LIB")) {
-                        setHandoffProgress("Starting KazeSU late-load & manager…");
-                        result += runHandoffScript(
-                                SuManagerSupport.buildLateLoadScript(pkg), 45_000);
-                    }
+                    result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
+                            pkg, android.os.Process.myUid(), cacheDir, ksudPath), 15_000);
                 }
+                tPreload = SystemClock.elapsedRealtime();
+                if (!result.contains("REBIRTH_SU_NO_LIB")) {
+                    setHandoffProgress("Starting KazeSU late-load & manager…");
+                    result += runHandoffScript(
+                            SuManagerSupport.buildLateLoadScript(pkg, ksudPath), 45_000);
+                }
+                tLate = SystemClock.elapsedRealtime();
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
                 loaded = result.contains("REBIRTH_SU_LOADED")
                         || result.contains("REBIRTH_SU_PATCHED_RC=0")
@@ -1771,47 +1770,55 @@ public class MainActivity extends AppCompatActivity {
                         loaded = true;
                     }
                 }
-                if (loaded && allowShell) {
-                    for (int attempt = 0; attempt < 20; attempt++) {
-                        setHandoffProgress("Waiting for KazeSU su shell… ("
-                                + (attempt + 1) + "/20)");
-                        suResult = engine.runSuCommandBlocking("setenforce 0; getenforce; id");
-                        if (suResult.contains("uid=0")) break;
-                        try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-                    }
-                } else if (loaded) {
-                    suResult = engine.runSuCommandBlocking("id");
-                }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
                 if (loaded) {
                     // Apply stealth + selected hide mode after late-load finished
                     // restarting the manager, so we do not race KazeZygisk setup.
                     setHandoffProgress("Applying " + ("manual".equals(hardeningMode)
                             ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)") + "…");
-                    String hardeningOut = applyHardeningNow(hardeningMode);
+                    String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true);
                     hardeningResult = hardeningOut;
                     result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
                             + hardeningOut;
                 }
+                final boolean hardenedNow = hardeningResult.contains("SUSFS_HARDEN_DONE")
+                        || hardeningResult.contains("HARDEN_DONE");
+                if (loaded && !hardenedNow) {
+                    // Non-blocking fallback: at most two quick probes to decide
+                    // which toast to show; hardening itself does not wait for su.
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        suResult = engine.runSuCommandBlocking("getenforce; id");
+                        if (suResult.contains("uid=0")) break;
+                        try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+                    }
+                }
             } catch (Throwable t) {
                 result = result + "\nREBIRTH_SU_ERROR: " + t;
+                tPreload = tLate = SystemClock.elapsedRealtime();
             }
-            final String out = result;
+            final long finalDuration = SystemClock.elapsedRealtime() - handoffStart;
+            final long preloadMs = Math.max(0, tPreload - tStage);
+            final long lateMs = Math.max(0, tLate - tPreload);
+            final long stageMs = Math.max(0, tStage - handoffStart);
+            final String out = result + "\n# handoff timing: stage=" + stageMs
+                    + "ms preload=" + preloadMs + "ms late=" + lateMs
+                    + "ms total=" + finalDuration + "ms";
             final String su = suResult;
             final String hardeningOut = hardeningResult;
             final boolean nowLoaded = loaded;
-            final boolean shellOk = su != null && su.contains("uid=0");
             final boolean hardened = hardeningOut.contains("SUSFS_HARDEN_DONE")
                     || hardeningOut.contains("HARDEN_DONE");
+            final boolean shellOk = (su != null && su.contains("uid=0")) || hardened;
             setHandoffProgress("Finalizing handoff…");
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
                 engine.retireEngine();
-                if (hardened) scheduleKazeZygiskEnsure();
+                if (hardened) scheduleKazeZygiskEnsure(ksudPath);
             }
             main.post(() -> {
                 handoffInProgress = false;
+                if (nowLoaded) lastHandoffDurationMs = finalDuration;
                 if (hardeningOut.contains("enforce=Enforcing")) selinuxState = "Enforcing";
                 else if (hardeningOut.contains("enforce=Permissive")) selinuxState = "Permissive";
                 else if (su.contains("Permissive")) selinuxState = "Permissive";
@@ -1828,9 +1835,10 @@ public class MainActivity extends AppCompatActivity {
                     toast = "Handoff failed: libksud.so not found";
                 } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
+                } else if (hardened) {
+                    toast = "Root assigned to " + label + " + hardening applied";
                 } else if (shellOk) {
-                    toast = "Root assigned to " + label
-                            + (hardened ? " + hardening applied" : " — hardening failed");
+                    toast = "Root assigned to " + label;
                 } else {
                     toast = label + " loaded — grant root to RebirthRoot in the manager";
                 }
