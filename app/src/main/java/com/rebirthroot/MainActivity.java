@@ -187,10 +187,10 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
         if (!auto) {
-            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n");
+            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"enabled\":true'; then\n");
             s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
             s.append("else\n");
-            s.append("  echo kazezygisk_already_active\n");
+            s.append("  echo kazezygisk_already_enabled\n");
             s.append("fi\n");
         }
         s.append("\n");
@@ -255,10 +255,10 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
         if (!auto) {
-            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n");
+            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"enabled\":true'; then\n");
             s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
             s.append("else\n");
-            s.append("  echo kazezygisk_already_active\n");
+            s.append("  echo kazezygisk_already_enabled\n");
             s.append("fi\n");
         }
         s.append("\n");
@@ -1642,23 +1642,114 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
+    private String runSuDirectStreaming(String script, int timeoutMs,
+                                        java.util.function.Consumer<String> sink) {
+        Process p = null;
+        final StringBuilder collected = new StringBuilder();
+        try {
+            p = new ProcessBuilder("/system/bin/su", "-c", script)
+                    .redirectErrorStream(true).start();
+            final Process proc = p;
+            final java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(proc.getInputStream(),
+                            java.nio.charset.StandardCharsets.UTF_8));
+            Thread readerThread = new Thread(() -> {
+                try {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        synchronized (collected) {
+                            collected.append(line).append('\n');
+                        }
+                        if (sink != null) {
+                            try { sink.accept(line); } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }, "rebirth-su-stream");
+            readerThread.start();
+            boolean finished = proc.waitFor(timeoutMs,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                readerThread.join(1200);
+                synchronized (collected) {
+                    return "SU_TIMEOUT\n" + collected;
+                }
+            }
+            readerThread.join(1500);
+            synchronized (collected) {
+                return collected.toString();
+            }
+        } catch (Throwable t) {
+            return "SU_ERROR: " + t;
+        } finally {
+            if (p != null) {
+                try { p.getInputStream().close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private String executeRootScriptStreaming(String script, int timeoutMs,
                                               java.util.function.Consumer<String> sink) {
+        return executeRootScriptStreaming(script, timeoutMs, sink, false);
+    }
+
+    private String executeRootScriptStreaming(String script, int timeoutMs,
+                                              java.util.function.Consumer<String> sink,
+                                              boolean preferSu) {
         String out = null;
         try {
-            out = SuManagerSupport.runRootScriptStreaming(script, timeoutMs, sink);
-            if (rootScriptFailed(out)) {
-                String alt = engine.runSuCommandBlocking(script);
+            boolean triedRoot = false;
+            boolean triedSu = false;
+            if (preferSu) {
+                out = runSuDirectStreaming(script, timeoutMs, sink);
+                triedSu = true;
+            } else {
+                out = SuManagerSupport.runRootScriptStreaming(script, timeoutMs, sink);
+                triedRoot = true;
+            }
+            if (rootScriptFailed(out) && !triedSu) {
+                String alt = runSuDirectStreaming(script, timeoutMs, sink);
+                triedSu = true;
+                if (!rootScriptFailed(alt)) out = alt;
+            }
+            if (rootScriptFailed(out) && !triedRoot) {
+                String alt = SuManagerSupport.runRootScriptStreaming(script, timeoutMs, sink);
+                triedRoot = true;
                 if (!rootScriptFailed(alt)) out = alt;
             }
             if (rootScriptFailed(out)) {
-                String alt = runSuDirect(script, timeoutMs);
+                String alt = engine.runSuCommandBlocking(script);
                 if (!rootScriptFailed(alt)) out = alt;
             }
         } catch (Throwable t) {
             out = "Error: " + t;
         }
         return out;
+    }
+
+    private boolean waitForLateMarker(String cacheDir, long timeoutMs, long handoffStart) {
+        final File cacheMarker = new File(cacheDir, "rebirth_late/late-load-done");
+        final long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        long nextBeat = SystemClock.elapsedRealtime() + 2000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (cacheMarker.exists()) return true;
+            long now = SystemClock.elapsedRealtime();
+            if (now >= nextBeat) {
+                nextBeat = now + 2000;
+                appendHandoffLogLine(handoffStart, "handoff", "late-load marker pending…");
+            }
+            try { Thread.sleep(25); } catch (InterruptedException e) {
+                return cacheMarker.exists();
+            }
+        }
+        if (cacheMarker.exists()) return true;
+        // Last-resort check through su in case the marker script could not
+        // write into the app cache directory.
+        String viaSu = runSuDirect(
+                "test -f /data/local/tmp/rebirthroot/late-load-done && echo REBIRTH_MARKER_OK",
+                2500);
+        return viaSu != null && viaSu.contains("REBIRTH_MARKER_OK");
     }
 
     private void appendHandoffLogLine(long handoffStart, String tag, String line) {
@@ -1734,30 +1825,39 @@ public class MainActivity extends AppCompatActivity {
             if (kind != SuManagerSupport.ManagerKind.KAZESU) {
                 String script = buildGenericHardenScript(
                         ksudPath, SuManagerSupport.supportsAvcSpoof(kind));
-                return sink == null ? executeRootScript(script, 30_000)
-                        : executeRootScriptStreaming(script, 30_000, sink);
+                return executeRootScriptStreaming(script, 30_000, sink, true);
             }
             if ("manual".equals(mode)) {
                 String script = buildManualHardenScript(ksudPath, auto, !auto);
-                return sink == null ? executeRootScript(script, 45_000)
-                        : executeRootScriptStreaming(script, 45_000, sink);
+                return executeRootScriptStreaming(script, 45_000, sink, true);
             }
             File cached = extractSusfsLkmAsset();
             if (!auto) engine.installSusfsLkmBlocking();
             String script = buildSusfsHardenScript(cached.getAbsolutePath(),
                     ksudPath, auto, !auto);
-            return sink == null ? executeRootScript(script, 50_000)
-                    : executeRootScriptStreaming(script, 50_000, sink);
+            return executeRootScriptStreaming(script, 50_000, sink, true);
         } catch (Throwable t) {
             return "Error: " + t;
         }
     }
 
     private String buildKazeZygiskEnsureScript(String ksudPath) {
+        // Only turn KazeZygisk on when it is actually disabled. If it is already
+        // enabled, late-load already ran bootstrap/rearm; calling `on` again
+        // would rearm and dump policy logs for no reason.
         return SuManagerSupport.ksudPrelude(ksudPath) +
                 "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_ENSURE_NO_KSUD; exit 0; fi\n" +
-                "if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n" +
-                "  \"$KSUD\" kazezygisk on 2>&1\n" +
+                "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n" +
+                "if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n" +
+                "  echo KAZEZYGISK_ENSURE_ACTIVE\n" +
+                "elif echo \"$ST\" | grep -q '\"enabled\":true'; then\n" +
+                "  echo KAZEZYGISK_ENSURE_STARTING\n" +
+                "else\n" +
+                "  if \"$KSUD\" kazezygisk on >/dev/null 2>&1; then\n" +
+                "    echo KAZEZYGISK_ENSURE_ENABLED\n" +
+                "  else\n" +
+                "    echo KAZEZYGISK_ENSURE_ENABLE_FAILED\n" +
+                "  fi\n" +
                 "fi\n" +
                 "echo KAZEZYGISK_ENSURE_DONE\n";
     }
@@ -1765,14 +1865,24 @@ public class MainActivity extends AppCompatActivity {
     private void scheduleKazeZygiskEnsure(String ksudPath) {
         new Thread(() -> {
             try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
-            String out = executeRootScript(buildKazeZygiskEnsureScript(ksudPath), 45_000);
+            String out = executeRootScriptStreaming(
+                    buildKazeZygiskEnsureScript(ksudPath), 45_000, null, true);
             String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
-            if (clean.length() > 400) clean = clean.substring(clean.length() - 400);
-            final String text = clean;
+            StringBuilder concise = new StringBuilder();
+            for (String ln : clean.split("\\R")) {
+                String t = ln.trim();
+                if (t.startsWith("KAZEZYGISK_ENSURE") && !t.equals("KAZEZYGISK_ENSURE_DONE")) {
+                    if (concise.length() > 0) concise.append(' ');
+                    concise.append(t);
+                }
+            }
+            String text = concise.length() > 0 ? concise.toString() : clean;
+            if (text.length() > 300) text = text.substring(text.length() - 300);
+            final String status = text;
             main.post(() -> {
-                if (b == null || text.isEmpty()) return;
+                if (b == null || status.isEmpty()) return;
                 hardeningStatusText = (hardeningStatusText == null ? "" : hardeningStatusText)
-                        + "\nKazeZygisk ensure: " + text;
+                        + "\nKazeZygisk ensure: " + status;
                 if (hardeningStatusText.length() > 2000) {
                     hardeningStatusText = hardeningStatusText.substring(
                             hardeningStatusText.length() - 2000);
@@ -1812,7 +1922,7 @@ public class MainActivity extends AppCompatActivity {
         hardeningBusy = true;
         renderHardeningCard();
         new Thread(() -> {
-            String out = executeRootScript(script, timeoutMs);
+            String out = executeRootScriptStreaming(script, timeoutMs, null, true);
             finishHardening(label, doneMarker, successMessage, out);
         }, "rebirth-hardening").start();
     }
@@ -1877,6 +1987,17 @@ public class MainActivity extends AppCompatActivity {
         final String label = SuManagerSupport.packageLabel(pkg);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         final String cacheDir = getCacheDir().getAbsolutePath();
+        try {
+            File lateDir = new File(cacheDir, "rebirth_late");
+            if (!lateDir.exists()) lateDir.mkdirs();
+            lateDir.setReadable(true, false);
+            lateDir.setWritable(true, false);
+            lateDir.setExecutable(true, false);
+            try {
+                android.system.Os.chmod(lateDir.getAbsolutePath(), 0777);
+            } catch (Throwable ignored) {}
+            new File(lateDir, "late-load-done").delete();
+        } catch (Throwable ignored) {}
         final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
@@ -1930,11 +2051,36 @@ public class MainActivity extends AppCompatActivity {
                 }
                 tPreload = SystemClock.elapsedRealtime();
                 if (!result.contains("REBIRTH_SU_NO_LIB")) {
-                    appendHandoffLogLine(handoffStart, "handoff", "late-load start");
-                    setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
-                    result += runHandoffScriptStreaming(
-                            SuManagerSupport.buildLateLoadScript(pkg, ksudPath, knownManager),
-                            45_000, "late", handoffStart);
+                    boolean lateStarted = result.contains("REBIRTH_SU_LATE_STARTED");
+                    boolean ksuLoadedAfterPreload = result.contains("REBIRTH_SU_LOADED")
+                            || result.contains("REBIRTH_SU_PATCHED_RC=0")
+                            || result.contains("REBIRTH_SU_ALREADY_LOADED");
+                    String lateScript = SuManagerSupport.buildLateLoadScript(
+                            pkg, ksudPath, knownManager);
+                    if (kazeSu && lateStarted) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "late-load running in ksu domain");
+                        setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
+                    } else if (kazeSu && ksuLoadedAfterPreload) {
+                        appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
+                        setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
+                        result += executeRootScriptStreaming(lateScript, 45_000,
+                                line -> appendHandoffLogLine(handoffStart, "late", line), true);
+                    } else {
+                        appendHandoffLogLine(handoffStart, "handoff", "late-load start");
+                        setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
+                        result += runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
+                    }
+                    boolean markerSeen = waitForLateMarker(cacheDir, 12_000, handoffStart);
+                    if (!markerSeen && kazeSu && ksuLoadedAfterPreload) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "late-load marker timeout — retrying via su");
+                        result += executeRootScriptStreaming(lateScript, 45_000,
+                                line -> appendHandoffLogLine(handoffStart, "late", line), true);
+                        markerSeen = waitForLateMarker(cacheDir, 8_000, handoffStart);
+                    }
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            markerSeen ? "late-load marker seen" : "late-load marker timeout");
                 }
                 tLate = SystemClock.elapsedRealtime();
                 appendHandoffLogLine(handoffStart, "handoff", "late-load wait done");

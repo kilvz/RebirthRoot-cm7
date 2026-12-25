@@ -197,9 +197,14 @@ final class SuManagerSupport {
             s.append("done\n");
         }
         s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
-        s.append("rm -f /data/local/tmp/rebirthroot/late-load-done 2>/dev/null\n");
+        s.append("rm -f /data/local/tmp/rebirthroot/late-load-done \"$CACHE/rebirth_late/late-load-done\" 2>/dev/null\n");
         s.append("mkdir -p /data/adb/boot-completed.d 2>/dev/null\n");
-        s.append("printf '#!/system/bin/sh\\ntouch /data/local/tmp/rebirthroot/late-load-done\\n' > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        // Touch both the legacy tmp marker and one inside a world-writable
+        // app-cache subdir, so the app can poll for completion directly without
+        // another root shell (SELinux is enforcing by the time late-load ends).
+        s.append("printf '%s\\n' '#!/system/bin/sh' 'touch /data/local/tmp/rebirthroot/late-load-done' ")
+                .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
+                .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         // Write allowlist + feature config once before loading the module so the
         // kernel's init-time loader sees RebirthRoot allowed and the common
@@ -209,8 +214,15 @@ final class SuManagerSupport {
         appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("echo REBIRTH_SU_LIB=$LIB\n");
+        // Make sure the sucompat target exists even on a fresh /data/adb, so
+        // the app can fall back to /system/bin/su if the fast loader fails.
+        s.append("if [ ! -x /data/adb/ksud ] && [ -x \"$LIB\" ]; then\n");
+        s.append("  mkdir -p /data/adb 2>/dev/null\n");
+        s.append("  cp \"$LIB\" /data/adb/ksud 2>/dev/null && chmod 755 /data/adb/ksud 2>/dev/null\n");
+        s.append("fi\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
+        s.append("PKG=").append(selectedPackage).append('\n');
         if (knownManager) {
             s.append("ALLOW=\"--allow-shell\"\n");
         } else {
@@ -225,28 +237,36 @@ final class SuManagerSupport {
             s.append("else\n");
             s.append("  PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
             s.append("  if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
+            s.append("    KMI=\"${AVER}-${KVER}\"\n");
+            s.append("    FAST_OK=0\n");
             s.append("    RC=0\n");
             s.append("    if [ -x \"$H\" ]; then\n");
+            // Load the patched LKM and immediately hand off to libksud late-load
+            // in the same process. The kernel grants that process the ksu domain
+            // before re-enabling SELinux, so late-load keeps full access.
             s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
+            s.append("        \"$H\" insmod \"$PATCHED\" allow_shell=1 --exec \"$LIB\" late-load $ALLOW --kmi \"$KMI\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
             s.append("      else\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" 2>&1 || RC=$?\n");
+            s.append("        \"$H\" insmod \"$PATCHED\" --exec \"$LIB\" late-load $ALLOW --kmi \"$KMI\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
             s.append("      fi\n");
+            s.append("      [ $RC -eq 0 ] && FAST_OK=1\n");
             s.append("    else\n");
             s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1 || RC=$?\n");
+            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
             s.append("      else\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" >/data/local/tmp/rebirthroot/su-load.log 2>&1 || RC=$?\n");
+            s.append("        \"$LIB\" insmod \"$PATCHED\" 2>&1 || RC=$?\n");
             s.append("      fi\n");
             s.append("    fi\n");
-            s.append("    if [ $RC -ne 0 ] && [ -x \"$LIB\" ]; then\n");
-            s.append("      echo \"fast insmod failed rc=$RC, falling back to libksud\"\n");
+            s.append("    if [ $RC -ne 0 ] && [ -x \"$LIB\" ] && ! grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
+            s.append("      echo \"fast insmod failed rc=$RC, falling back to libksud insmod\"\n");
             s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1 || RC=$?\n");
+            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 2>&1; RC=$?\n");
             s.append("      else\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" >/data/local/tmp/rebirthroot/su-load.log 2>&1 || RC=$?\n");
+            s.append("        \"$LIB\" insmod \"$PATCHED\" 2>&1; RC=$?\n");
             s.append("      fi\n");
             s.append("    fi\n");
+            s.append("    if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
+            s.append("    if [ \"$FAST_OK\" = \"1\" ] && [ $RC -eq 0 ]; then echo REBIRTH_SU_LATE_STARTED; fi\n");
             s.append("    echo REBIRTH_SU_PATCHED_RC=$RC\n");
             s.append("  fi\n");
             s.append("fi\n");
@@ -269,31 +289,23 @@ final class SuManagerSupport {
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
         s.append("PKG=").append(selectedPackage).append('\n');
+        s.append("RC=0\n");
         if (knownManager) {
             // Let the manager's late-load restart/open its own app, but do not
-            // block on its UI process; wait only for the detached worker below.
+            // block on its UI process; the app polls the cache marker itself.
             s.append("ALLOW=\"--allow-shell\"\n");
-            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
         } else {
             s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
             s.append("ALLOW=\"\"\n");
             s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
             s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
-            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
             s.append("else\n");
-            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" 2>&1 || RC=$?\n");
             s.append("fi\n");
         }
-        s.append("echo REBIRTH_SU_LATE_RC=$?\n");
-        // late-load daemonizes; our boot-completed.d marker fires at the end of
-        // its setup, so wait for that instead of the manager UI process.
-        s.append("i=0\n");
-        s.append("while [ $i -lt 160 ]; do\n");
-        s.append("  [ -f /data/local/tmp/rebirthroot/late-load-done ] && break\n");
-        s.append("  sleep 0.05\n");
-        s.append("  i=$((i+1))\n");
-        s.append("done\n");
-        s.append("echo \"late_marker=$([ -f /data/local/tmp/rebirthroot/late-load-done ] && echo yes || echo no)\"\n");
+        s.append("echo REBIRTH_SU_LATE_RC=$RC\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();

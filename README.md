@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.21-cm7** (versionCode 334) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.22-cm7** (versionCode 335) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -76,8 +76,20 @@ own `system_file` label instead of a generic restorecon label so the monitor
 and daemon keep running. Hardening turns off KazeSU's `avc_spoof` (no audit
 log rewriting) and enables `selinux_hide` (hide KSU SELinux policy/context
 modifications from apps), then saves the feature config. Hardening and a
-post-handoff repair step also run `ksud kazezygisk on` so the KazeZygisk monitor
-and daemon are restarted if they stopped (Zygisk/Vector remains enabled).
+post-handoff repair step only enables KazeZygisk if it is currently disabled;
+when it is already enabled, late-load's own bootstrap/rearm is left alone so
+the monitor and daemon are not needlessly restarted (Zygisk/Vector remains
+enabled). The Handoff box also has an **Apply hardening when assigning root**
+toggle and SUSFS / Manual radio buttons; unchecking the toggle does only the
+root handoff and manager launch.
+
+Handoff loads the patched `kernelsu.ko` with the built-in `rebirth_su insmod`
+loader and immediately `exec`s `libksud.so late-load` in that same process, so
+late-load runs in the kernel-granted `ksu` domain after SELinux returns to
+enforcing. Completion is signalled by a boot-completed marker written into a
+world-writable app-cache subdir and polled by the app, with no root-shell sleep
+loop. Hardening output streams with elapsed timestamps through the same live
+log.
 KazeSU stealth mode is
 explicitly disabled so the KazeSU manager does not show “Not installed”.
 Before loading `kernelsu.ko`, handoff writes RebirthRoot's UID to KazeSU's
@@ -160,7 +172,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.21-cm7 REBIRTH_VERSION_CODE=334 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.22-cm7 REBIRTH_VERSION_CODE=335 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
