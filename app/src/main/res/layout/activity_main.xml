@@ -699,6 +699,41 @@
                                         android:textColor="@color/text_muted"
                                         android:textSize="12sp" />
 
+                                    <com.google.android.material.checkbox.MaterialCheckBox
+                                        android:id="@+id/switchAutoHardening"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:checked="true"
+                                        android:text="Apply hardening when assigning root"
+                                        android:textColor="@color/text_primary"
+                                        android:textSize="12sp" />
+
+                                    <RadioGroup
+                                        android:id="@+id/handoffHardenMethodGroup"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:orientation="vertical">
+
+                                        <com.google.android.material.radiobutton.MaterialRadioButton
+                                            android:id="@+id/radioHardenSusfs"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:checked="true"
+                                            android:text="SUSFS (patched KazeSU LKM)"
+                                            android:textColor="@color/text_primary"
+                                            android:textSize="12sp" />
+
+                                        <com.google.android.material.radiobutton.MaterialRadioButton
+                                            android:id="@+id/radioHardenManual"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:text="Manual (SELinux label)"
+                                            android:textColor="@color/text_primary"
+                                            android:textSize="12sp" />
+                                    </RadioGroup>
+
                                     <TextView
                                         android:id="@+id/handoffLiveLog"
                                         android:layout_width="match_parent"
@@ -757,16 +792,6 @@
                             android:layout_marginTop="8dp"
                             android:text="Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restore enforcing."
                             android:textColor="@color/text_primary" />
-
-                        <com.google.android.material.checkbox.MaterialCheckBox
-                            android:id="@+id/switchAutoHardening"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:checked="true"
-                            android:text="Apply hardening automatically on Assign root"
-                            android:textColor="@color/text_primary"
-                            android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnHardenApply"

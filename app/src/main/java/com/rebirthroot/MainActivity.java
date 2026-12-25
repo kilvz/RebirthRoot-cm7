@@ -624,6 +624,19 @@ public class MainActivity extends AppCompatActivity {
         b.switchAutoHardening.setOnCheckedChangeListener((buttonView, isChecked) -> {
             autoHardening = isChecked;
             if (prefs != null) prefs.edit().putBoolean("auto_hardening", isChecked).apply();
+            renderHandoffCard();
+        });
+        b.radioHardenSusfs.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (isChecked) {
+                setHardeningMode("susfs");
+                renderHardeningCard();
+            }
+        });
+        b.radioHardenManual.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (isChecked) {
+                setHardeningMode("manual");
+                renderHardeningCard();
+            }
         });
         b.headerGithub.setOnClickListener(v -> openUrl(REPO_URL));
         b.btnAboutGithub.setOnClickListener(v ->
@@ -1510,6 +1523,16 @@ public class MainActivity extends AppCompatActivity {
         }
         b.handoffStatus.setText(status);
         b.handoffDetail.setText(detail);
+        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        if (b.switchAutoHardening.isChecked() != autoHardening) {
+            b.switchAutoHardening.setChecked(autoHardening);
+        }
+        boolean susfs = "susfs".equals(hardeningMode);
+        if (b.radioHardenSusfs.isChecked() != susfs) b.radioHardenSusfs.setChecked(susfs);
+        if (b.radioHardenManual.isChecked() != !susfs) b.radioHardenManual.setChecked(!susfs);
+        b.handoffHardenMethodGroup.setAlpha(autoHardening ? 1f : 0.45f);
+        b.radioHardenSusfs.setEnabled(autoHardening && kazeSu);
+        b.radioHardenManual.setEnabled(autoHardening);
         b.btnHandoffRoot.setText(handoffInProgress ? "Assigning…" : "Assign root");
         b.btnHandoffRoot.setEnabled(canAssign && !handoffInProgress);
     }
@@ -1519,9 +1542,6 @@ public class MainActivity extends AppCompatActivity {
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
-        if (b.switchAutoHardening.isChecked() != autoHardening) {
-            b.switchAutoHardening.setChecked(autoHardening);
-        }
         b.btnHardenApply.setEnabled(enabled && kazeSu);
         b.btnHardenManual.setEnabled(enabled);
         b.btnHardenDisableAdb.setEnabled(enabled);
