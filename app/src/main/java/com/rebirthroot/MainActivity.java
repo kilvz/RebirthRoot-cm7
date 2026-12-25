@@ -97,6 +97,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean rootProbeInFlight;
     private long lastRootProbeAt;
     private String rootStatusDetail = "Detecting root status";
+    private boolean suRootAvailable;
     private boolean rootProbeActive;
     private boolean rebootRequested;
     private boolean failedThisBoot;
@@ -1014,6 +1015,7 @@ public class MainActivity extends AppCompatActivity {
                 suRoot = SuManagerSupport.probeSuRoot();
             }
             boolean rooted = shell || ksu || inMemory || suRoot || sticky;
+            final boolean suRootNow = suRoot;
             boolean quarantined = engine.isQuarantined();
             String detail = shell ? "Root shell available"
                     : ksu ? "SU module loaded"
@@ -1028,6 +1030,7 @@ public class MainActivity extends AppCompatActivity {
                         || !detail.equals(rootStatusDetail);
                 rootProbeStarted = true;
                 rootDetected = rooted;
+                suRootAvailable = suRootNow;
                 rootStatusDetail = detail;
                 if (changed && b != null) renderAll();
             });
@@ -1494,6 +1497,7 @@ public class MainActivity extends AppCompatActivity {
         String label = pkg == null ? "No SU manager selected"
                 : SuManagerSupport.packageLabel(pkg);
         boolean loaded = engine.isKernelSuLoaded();
+        boolean assigned = rootDetected && (loaded || suRootAvailable);
         String status;
         String detail;
         boolean canAssign = false;
@@ -1508,7 +1512,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (!rootDetected) {
             status = "Root required";
             detail = "Run Exploit first, then assign the root session to " + label + ".";
-        } else if (loaded) {
+        } else if (assigned) {
             status = "Root assigned";
             detail = label + " is managing the active root session."
                     + (lastHandoffDurationMs >= 0
@@ -1534,11 +1538,20 @@ public class MainActivity extends AppCompatActivity {
         boolean susfs = "susfs".equals(hardeningMode);
         if (b.radioHardenSusfs.isChecked() != susfs) b.radioHardenSusfs.setChecked(susfs);
         if (b.radioHardenManual.isChecked() != !susfs) b.radioHardenManual.setChecked(!susfs);
-        b.handoffHardenMethodGroup.setAlpha(autoHardening ? 1f : 0.45f);
-        b.radioHardenSusfs.setEnabled(autoHardening && kazeSu);
-        b.radioHardenManual.setEnabled(autoHardening);
-        b.btnHandoffRoot.setText(handoffInProgress ? "Assigning…" : "Assign root");
-        b.btnHandoffRoot.setEnabled(canAssign && !handoffInProgress);
+        boolean controlsEnabled = !handoffInProgress && !assigned;
+        b.switchAutoHardening.setEnabled(controlsEnabled);
+        b.switchAutoHardening.setAlpha(controlsEnabled ? 1f : 0.45f);
+        b.handoffHardenMethodGroup.setAlpha(autoHardening && controlsEnabled ? 1f : 0.45f);
+        b.radioHardenSusfs.setEnabled(controlsEnabled && autoHardening && kazeSu);
+        b.radioHardenManual.setEnabled(controlsEnabled && autoHardening);
+        if (handoffInProgress) {
+            b.btnHandoffRoot.setText("Assigning…");
+        } else if (assigned) {
+            b.btnHandoffRoot.setText("Root assigned ✓");
+        } else {
+            b.btnHandoffRoot.setText("Assign root");
+        }
+        b.btnHandoffRoot.setEnabled(canAssign && !handoffInProgress && !assigned);
     }
 
     private void renderHardeningCard() {
