@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 final class SuManagerSupport {
 
@@ -101,6 +102,57 @@ final class SuManagerSupport {
         if ("com.rifsxd.ksunext".equals(pkg)) return ManagerKind.NEXT;
         if ("com.resukisu.resukisu".equals(pkg) || "org.bakasu.bakasu".equals(pkg)) {
             return ManagerKind.BAKASU;
+        }
+        return ManagerKind.UNKNOWN;
+    }
+
+    /** Detect known managers even when the package name has been spoofed/renamed. */
+    static ManagerKind managerKind(Context context, String pkg) {
+        ManagerKind kind = managerKind(pkg);
+        if (kind != ManagerKind.UNKNOWN || context == null || pkg == null) return kind;
+        String label = appLabel(context, pkg).toLowerCase(Locale.US);
+        if (label.contains("kernelsu-next") || label.contains("kernelsu next")
+                || label.contains("ksunext") || label.contains("ksu next")) {
+            return ManagerKind.NEXT;
+        }
+        if (label.contains("kazesu")) return ManagerKind.KAZESU;
+        if (label.contains("bakasu") || label.contains("resukisu") || label.contains("sukisu")) {
+            return ManagerKind.BAKASU;
+        }
+        if (label.contains("kernelsu")) return ManagerKind.KERNELSU;
+        // Last resort: inspect the manager's libksud.so for embedded version strings.
+        try {
+            android.content.pm.ApplicationInfo ai =
+                    context.getPackageManager().getApplicationInfo(pkg, 0);
+            if (ai.nativeLibraryDir != null) {
+                java.io.File lib = new java.io.File(ai.nativeLibraryDir, "libksud.so");
+                if (lib.isFile()) {
+                    byte[] head = new byte[4 * 1024 * 1024];
+                    int total = 0;
+                    try (InputStream in = new java.io.FileInputStream(lib)) {
+                        int n;
+                        while (total < head.length
+                                && (n = in.read(head, total, head.length - total)) > 0) {
+                            total += n;
+                        }
+                    }
+                    String text = new String(head, 0, total, StandardCharsets.ISO_8859_1);
+                    if (text.contains("KernelSU-Next") || text.contains("com.rifsxd.ksunext")) {
+                        return ManagerKind.NEXT;
+                    }
+                    if (text.contains("KazeSU") || text.contains("com.kazesu.manager")) {
+                        return ManagerKind.KAZESU;
+                    }
+                    if (text.contains("BakaSU") || text.contains("ReSukiSU")
+                            || text.contains("com.resukisu.resukisu")) {
+                        return ManagerKind.BAKASU;
+                    }
+                    if (text.contains("KernelSU") || text.contains("me.weishu.kernelsu")) {
+                        return ManagerKind.KERNELSU;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
         }
         return ManagerKind.UNKNOWN;
     }

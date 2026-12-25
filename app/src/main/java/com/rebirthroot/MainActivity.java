@@ -616,7 +616,7 @@ public class MainActivity extends AppCompatActivity {
             setHardeningMode("manual");
             String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
             String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
-            SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
+            SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
             String script = kind == SuManagerSupport.ManagerKind.KAZESU
                     ? buildManualHardenScript(ksud, false, true)
                     : buildGenericHardenScript(ksud, SuManagerSupport.supportsAvcSpoof(kind));
@@ -1537,7 +1537,7 @@ public class MainActivity extends AppCompatActivity {
         }
         b.handoffStatus.setText(status);
         b.handoffDetail.setText(detail);
-        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSu = SuManagerSupport.managerKind(this, pkg) == SuManagerSupport.ManagerKind.KAZESU;
         if (b.switchAutoHardening.isChecked() != autoHardening) {
             b.switchAutoHardening.setChecked(autoHardening);
         }
@@ -1569,7 +1569,7 @@ public class MainActivity extends AppCompatActivity {
         if (b == null) return;
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
-        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSu = SuManagerSupport.managerKind(this, pkg) == SuManagerSupport.ManagerKind.KAZESU;
         // SUSFS guard LKM and manual SELinux-label patching are KazeSU-only.
         b.btnHardenApply.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
         b.btnHardenManual.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
@@ -1951,7 +1951,7 @@ public class MainActivity extends AppCompatActivity {
         renderHardeningCard();
         final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
-        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
         new Thread(() -> {
             String out = applyHardeningNow("susfs", ksudPath, false, kind);
             String marker = kind == SuManagerSupport.ManagerKind.KAZESU
@@ -2046,7 +2046,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable ignored) {}
             new File(lateDir, "late-load-done").delete();
         } catch (Throwable ignored) {}
-        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(this, pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
         final boolean officialKsu = kind == SuManagerSupport.ManagerKind.KERNELSU;
