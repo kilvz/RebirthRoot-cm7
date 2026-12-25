@@ -8,8 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <elf.h>
+
+#ifndef __NR_init_module
+#define __NR_init_module 105
+#endif
 
 #define KSU_DIR "/data/adb/ksu"
 #define ALLOWLIST_PATH KSU_DIR "/.allowlist"
@@ -257,6 +263,251 @@ static int cmd_prepare(long uid_long, int avc_spoof_supported)
     return allow_rc == 0 ? 0 : 1;
 }
 
+#define MAX_UNDEF_SYMS 512
+struct pending_sym {
+    char name[192];
+    uint64_t sym_offset;
+    int found;
+};
+
+static int symbol_name_matches(const char *pending, const char *kname)
+{
+    if (strcmp(pending, kname) == 0) return 1;
+    const char *cut = strchr(kname, '$');
+    const char *llvm = strstr(kname, ".llvm.");
+    if (llvm && (!cut || llvm < cut)) cut = llvm;
+    if (cut) {
+        size_t len = (size_t)(cut - kname);
+        return strlen(pending) == len && memcmp(pending, kname, len) == 0;
+    }
+    return 0;
+}
+
+static int extract_required_vermagic(char *out, size_t out_len)
+{
+    int fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+    if (fd < 0) fd = open("/kmsg", O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return -1;
+    lseek(fd, 0, SEEK_END);
+    char record[8192];
+    char all[65536];
+    size_t total = 0;
+    for (;;) {
+        ssize_t n = read(fd, record, sizeof(record));
+        if (n <= 0) break;
+        if (total + (size_t)n + 1 < sizeof(all)) {
+            memcpy(all + total, record, (size_t)n);
+            total += (size_t)n;
+            all[total++] = '\n';
+        }
+    }
+    close(fd);
+    all[total] = 0;
+    const char *prefix = "version magic '";
+    const char *sep = "' should be '";
+    char *p = all;
+    while ((p = strstr(p, prefix)) != NULL) {
+        p += strlen(prefix);
+        const char *end1 = strstr(p, sep);
+        if (!end1) break;
+        const char *req = end1 + strlen(sep);
+        const char *end2 = strchr(req, '\'');
+        if (!end2) break;
+        size_t len = (size_t)(end2 - req);
+        if (len > 0 && len < out_len) {
+            memcpy(out, req, len);
+            out[len] = 0;
+            return 0;
+        }
+        p = end2 + 1;
+    }
+    return -1;
+}
+
+static int replace_vermagic_in_modinfo(uint8_t **buf_ptr, size_t *len_ptr,
+                                       Elf64_Shdr *modinfo, const char *vermagic)
+{
+    uint8_t *buf = *buf_ptr;
+    size_t old_len = (size_t)modinfo->sh_size;
+    size_t old_off = (size_t)modinfo->sh_offset;
+    if (old_off + old_len > *len_ptr) return -1;
+
+    size_t new_cap = old_len + strlen(vermagic) + 32;
+    uint8_t *new_info = calloc(1, new_cap);
+    if (!new_info) return -1;
+    size_t pos = 0;
+    size_t i = 0;
+    while (i < old_len) {
+        const char *entry = (const char *)(buf + old_off + i);
+        size_t elen = strnlen(entry, old_len - i);
+        if (elen > 0) {
+            if (strncmp(entry, "vermagic=", 9) == 0) {
+                int w = snprintf((char *)new_info + pos, new_cap - pos,
+                                 "vermagic=%s", vermagic);
+                if (w < 0) { free(new_info); return -1; }
+                pos += (size_t)w + 1;
+            } else {
+                if (pos + elen + 1 > new_cap) {
+                    new_cap = pos + elen + 1 + 64;
+                    uint8_t *grown = realloc(new_info, new_cap);
+                    if (!grown) { free(new_info); return -1; }
+                    new_info = grown;
+                }
+                memcpy(new_info + pos, entry, elen);
+                pos += elen;
+                new_info[pos++] = 0;
+            }
+        }
+        i += elen + 1;
+    }
+
+    size_t new_off = *len_ptr;
+    size_t modinfo_hdr_off = (size_t)((uint8_t *)modinfo - buf);
+    uint8_t *grown = realloc(buf, new_off + pos);
+    if (!grown) { free(new_info); return -1; }
+    memcpy(grown + new_off, new_info, pos);
+    free(new_info);
+    *buf_ptr = grown;
+    *len_ptr = new_off + pos;
+    Elf64_Shdr *new_modinfo = (Elf64_Shdr *)(grown + modinfo_hdr_off);
+    new_modinfo->sh_offset = new_off;
+    new_modinfo->sh_size = pos;
+    return 0;
+}
+
+static int cmd_insmod(const char *path, int argc, char **argv)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "insmod: open %s: %s\n", path, strerror(errno)); return 1; }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }
+    long fsize = ftell(f);
+    if (fsize <= (long)sizeof(Elf64_Ehdr) || fsize > (64L << 20)) { fclose(f); return 1; }
+    rewind(f);
+    uint8_t *buf = malloc((size_t)fsize);
+    if (!buf) { fclose(f); return 1; }
+    if (fread(buf, 1, (size_t)fsize, f) != (size_t)fsize) { free(buf); fclose(f); return 1; }
+    fclose(f);
+    size_t len = (size_t)fsize;
+
+    Elf64_Ehdr *eh = (Elf64_Ehdr *)buf;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64) {
+        fprintf(stderr, "insmod: not ELF64\n"); free(buf); return 1;
+    }
+    if (eh->e_shoff > len || eh->e_shnum == 0 ||
+        eh->e_shoff + (uint64_t)eh->e_shnum * eh->e_shentsize > len) {
+        fprintf(stderr, "insmod: bad section headers\n"); free(buf); return 1;
+    }
+    Elf64_Shdr *sh = (Elf64_Shdr *)(buf + eh->e_shoff);
+    Elf64_Shdr *symsh = NULL, *strsh = NULL, *modinfo = NULL;
+    Elf64_Shdr *shstr = (eh->e_shstrndx < eh->e_shnum) ? &sh[eh->e_shstrndx] : NULL;
+    for (int i = 0; i < eh->e_shnum; i++) {
+        if (sh[i].sh_type == SHT_SYMTAB) {
+            symsh = &sh[i];
+            if (sh[i].sh_link < eh->e_shnum) strsh = &sh[sh[i].sh_link];
+        }
+        if (shstr && shstr->sh_offset + shstr->sh_size <= len) {
+            const char *sname = (const char *)(buf + shstr->sh_offset + sh[i].sh_name);
+            if (strcmp(sname, ".modinfo") == 0) modinfo = &sh[i];
+        }
+    }
+    if (!symsh || !strsh) { fprintf(stderr, "insmod: no symtab\n"); free(buf); return 1; }
+
+    struct pending_sym pending[MAX_UNDEF_SYMS];
+    int pending_count = 0;
+    int missing = 0;
+    size_t entsize = symsh->sh_entsize ? symsh->sh_entsize : sizeof(Elf64_Sym);
+    size_t nsyms = (size_t)(symsh->sh_size / entsize);
+    for (size_t i = 0; i < nsyms; i++) {
+        size_t off = (size_t)symsh->sh_offset + i * entsize;
+        if (off + sizeof(Elf64_Sym) > len) break;
+        Elf64_Sym *sym = (Elf64_Sym *)(buf + off);
+        if (sym->st_shndx != SHN_UNDEF || sym->st_name == 0) continue;
+        const char *namestr = (const char *)(buf + strsh->sh_offset + sym->st_name);
+        if (!namestr[0]) continue;
+        if (pending_count >= MAX_UNDEF_SYMS) { free(buf); return 1; }
+        strncpy(pending[pending_count].name, namestr,
+                sizeof(pending[pending_count].name) - 1);
+        pending[pending_count].name[sizeof(pending[pending_count].name) - 1] = 0;
+        pending[pending_count].sym_offset = off;
+        pending[pending_count].found = 0;
+        pending_count++;
+    }
+
+    int resolved = 0;
+    if (pending_count > 0) {
+        FILE *kf = fopen("/proc/kallsyms", "r");
+        if (!kf) { fprintf(stderr, "insmod: open kallsyms: %s\n", strerror(errno)); free(buf); return 1; }
+        char line[512];
+        while (fgets(line, sizeof(line), kf)) {
+            char *p = line;
+            char *endp = NULL;
+            unsigned long long addr = strtoull(p, &endp, 16);
+            if (!endp || (*endp != ' ' && *endp != '\t')) continue;
+            p = endp;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == 0) continue;
+            p++; // type char
+            while (*p == ' ' || *p == '\t') p++;
+            char *name = p;
+            while (*p && *p != '\n' && *p != '\r') p++;
+            *p = 0;
+            if (!name[0] || addr == 0) continue;
+            for (int i = 0; i < pending_count; i++) {
+                if (pending[i].found) continue;
+                if (symbol_name_matches(pending[i].name, name)) {
+                    uint64_t val = (uint64_t)addr;
+                    uint16_t shndx = (uint16_t)SHN_ABS;
+                    memcpy(buf + pending[i].sym_offset + 6, &shndx, sizeof(shndx));
+                    memcpy(buf + pending[i].sym_offset + 8, &val, sizeof(val));
+                    pending[i].found = 1;
+                    resolved++;
+                    break;
+                }
+            }
+            if (resolved == pending_count) break;
+        }
+        fclose(kf);
+        if (resolved != pending_count) {
+            for (int i = 0; i < pending_count; i++) {
+                if (!pending[i].found) {
+                    fprintf(stderr, "insmod: unresolved symbol %s\n", pending[i].name);
+                    missing++;
+                }
+            }
+        }
+    }
+
+    char params[1024];
+    params[0] = 0;
+    for (int i = 0; i < argc; i++) {
+        size_t cur = strlen(params);
+        if (cur + strlen(argv[i]) + 2 >= sizeof(params)) break;
+        if (cur) strcat(params, " ");
+        strcat(params, argv[i]);
+    }
+
+    long ret = syscall(__NR_init_module, buf, len, params);
+    if (ret != 0) {
+        int first_errno = errno;
+        char vermagic[256];
+        if (modinfo && extract_required_vermagic(vermagic, sizeof(vermagic)) == 0) {
+            if (replace_vermagic_in_modinfo(&buf, &len, modinfo, vermagic) == 0) {
+                ret = syscall(__NR_init_module, buf, len, params);
+                if (ret != 0) {
+                    fprintf(stderr, "insmod: init_module retry failed: %s (vermagic=%s)\n",
+                            strerror(errno), vermagic);
+                }
+            }
+        } else {
+            fprintf(stderr, "insmod: init_module failed: %s\n", strerror(first_errno));
+        }
+    }
+    free(buf);
+    if (ret != 0) return 1;
+    printf("insmod: loaded %s (syms=%d)\n", path, resolved);
+    return missing ? 2 : 0;
+}
+
 static int cmd_feature_show(void)
 {
     uint8_t *data = NULL; size_t len = 0;
@@ -284,6 +535,8 @@ int main(int argc, char **argv)
         return cmd_allowlist_add(argv[2], strtol(argv[3], NULL, 10));
     if (!strcmp(argv[1], "prepare") && (argc == 3 || argc == 4))
         return cmd_prepare(strtol(argv[2], NULL, 10), argc == 4 ? atoi(argv[3]) : 1);
+    if (!strcmp(argv[1], "insmod") && argc >= 3)
+        return cmd_insmod(argv[2], argc - 3, argv + 3);
     if (!strcmp(argv[1], "allowlist-show")) return cmd_allowlist_show();
     if (!strcmp(argv[1], "feature-set") && argc == 4)
         return cmd_feature_set((uint32_t)strtoul(argv[2], NULL, 10), strtoull(argv[3], NULL, 10));
