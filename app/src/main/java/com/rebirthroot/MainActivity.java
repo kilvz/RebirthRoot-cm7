@@ -145,6 +145,9 @@ public class MainActivity extends AppCompatActivity {
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
     private boolean hardeningBusy;
+    private boolean autoHardening = true;
+    private final StringBuilder liveHandoffLog = new StringBuilder();
+    private long lastLiveLogPostAt;
     private String hardeningMode = "susfs";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
@@ -183,7 +186,13 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" kazezygisk on 2>&1\n");
+        if (!auto) {
+            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n");
+            s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
+            s.append("else\n");
+            s.append("  echo kazezygisk_already_active\n");
+            s.append("fi\n");
+        }
         s.append("\n");
         s.append("# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n");
         s.append("if [ -d /data/system/kazezygisk ]; then\n");
@@ -245,7 +254,13 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" kazezygisk on 2>&1\n");
+        if (!auto) {
+            s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n");
+            s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
+            s.append("else\n");
+            s.append("  echo kazezygisk_already_active\n");
+            s.append("fi\n");
+        }
         s.append("\n");
         s.append("# Restore KazeZygisk's own system_file label if it was relabelled manually.\n");
         s.append("[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n");
@@ -328,6 +343,7 @@ public class MainActivity extends AppCompatActivity {
             hardeningMode = prefs.getString("hardening_mode", "susfs");
             if (!"manual".equals(hardeningMode)) hardeningMode = "susfs";
         }
+        autoHardening = prefs.getBoolean("auto_hardening", true);
         long failedBootWall = prefs.getLong("failed_boot_wall", Long.MIN_VALUE);
         if (failedBootWall != Long.MIN_VALUE) {
             long nowBootWall = System.currentTimeMillis() - SystemClock.elapsedRealtime();
@@ -604,6 +620,11 @@ public class MainActivity extends AppCompatActivity {
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
         b.btnHardenEnableAdb.setOnClickListener(v -> runHardeningScript("Enable ADB",
                 "ADB_ON_DONE", "ADB enabled", ADB_ON_SCRIPT, 25_000));
+        b.switchAutoHardening.setChecked(autoHardening);
+        b.switchAutoHardening.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            autoHardening = isChecked;
+            if (prefs != null) prefs.edit().putBoolean("auto_hardening", isChecked).apply();
+        });
         b.headerGithub.setOnClickListener(v -> openUrl(REPO_URL));
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
@@ -1498,6 +1519,9 @@ public class MainActivity extends AppCompatActivity {
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        if (b.switchAutoHardening.isChecked() != autoHardening) {
+            b.switchAutoHardening.setChecked(autoHardening);
+        }
         b.btnHardenApply.setEnabled(enabled && kazeSu);
         b.btnHardenManual.setEnabled(enabled);
         b.btnHardenDisableAdb.setEnabled(enabled);
@@ -1598,6 +1622,56 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
+    private String executeRootScriptStreaming(String script, int timeoutMs,
+                                              java.util.function.Consumer<String> sink) {
+        String out = null;
+        try {
+            out = SuManagerSupport.runRootScriptStreaming(script, timeoutMs, sink);
+            if (rootScriptFailed(out)) {
+                String alt = engine.runSuCommandBlocking(script);
+                if (!rootScriptFailed(alt)) out = alt;
+            }
+            if (rootScriptFailed(out)) {
+                String alt = runSuDirect(script, timeoutMs);
+                if (!rootScriptFailed(alt)) out = alt;
+            }
+        } catch (Throwable t) {
+            out = "Error: " + t;
+        }
+        return out;
+    }
+
+    private void appendHandoffLogLine(long handoffStart, String tag, String line) {
+        if (line == null) return;
+        String t = line.trim();
+        if (t.isEmpty()) return;
+        if (t.startsWith("NormalPerm") || t.startsWith("AtomicStatement")
+                || t.startsWith("PolicyStatement") || t.startsWith("Type ")) {
+            return;
+        }
+        long elapsed = Math.max(0, SystemClock.elapsedRealtime() - handoffStart);
+        String entry = String.format(Locale.US, "[%5.2fs] %s%s\n",
+                elapsed / 1000.0, tag == null || tag.isEmpty() ? "" : tag + ": ", t);
+        synchronized (liveHandoffLog) {
+            liveHandoffLog.append(entry);
+            if (liveHandoffLog.length() > 4000) {
+                liveHandoffLog.delete(0, liveHandoffLog.length() - 4000);
+            }
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastLiveLogPostAt < 80) return;
+        lastLiveLogPostAt = now;
+        final String snap;
+        synchronized (liveHandoffLog) {
+            snap = liveHandoffLog.toString();
+        }
+        main.post(() -> {
+            if (b == null) return;
+            b.handoffLiveLog.setText(snap);
+            b.handoffLiveLog.setVisibility(View.VISIBLE);
+        });
+    }
+
     private void finishHardening(String label, String doneMarker, String successMessage,
                                  String out) {
         String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
@@ -1630,18 +1704,30 @@ public class MainActivity extends AppCompatActivity {
      */
     private String applyHardeningNow(String mode, String ksudPath, boolean auto,
                                      SuManagerSupport.ManagerKind kind) {
+        return applyHardeningNow(mode, ksudPath, auto, kind, null);
+    }
+
+    private String applyHardeningNow(String mode, String ksudPath, boolean auto,
+                                     SuManagerSupport.ManagerKind kind,
+                                     java.util.function.Consumer<String> sink) {
         try {
             if (kind != SuManagerSupport.ManagerKind.KAZESU) {
-                return executeRootScript(buildGenericHardenScript(
-                        ksudPath, SuManagerSupport.supportsAvcSpoof(kind)), 30_000);
+                String script = buildGenericHardenScript(
+                        ksudPath, SuManagerSupport.supportsAvcSpoof(kind));
+                return sink == null ? executeRootScript(script, 30_000)
+                        : executeRootScriptStreaming(script, 30_000, sink);
             }
             if ("manual".equals(mode)) {
-                return executeRootScript(buildManualHardenScript(ksudPath, auto, !auto), 45_000);
+                String script = buildManualHardenScript(ksudPath, auto, !auto);
+                return sink == null ? executeRootScript(script, 45_000)
+                        : executeRootScriptStreaming(script, 45_000, sink);
             }
             File cached = extractSusfsLkmAsset();
             if (!auto) engine.installSusfsLkmBlocking();
-            return executeRootScript(buildSusfsHardenScript(cached.getAbsolutePath(),
-                    ksudPath, auto, !auto), 50_000);
+            String script = buildSusfsHardenScript(cached.getAbsolutePath(),
+                    ksudPath, auto, !auto);
+            return sink == null ? executeRootScript(script, 50_000)
+                    : executeRootScriptStreaming(script, 50_000, sink);
         } catch (Throwable t) {
             return "Error: " + t;
         }
@@ -1650,7 +1736,9 @@ public class MainActivity extends AppCompatActivity {
     private String buildKazeZygiskEnsureScript(String ksudPath) {
         return SuManagerSupport.ksudPrelude(ksudPath) +
                 "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_ENSURE_NO_KSUD; exit 0; fi\n" +
-                "\"$KSUD\" kazezygisk on 2>&1\n" +
+                "if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"fully_active\":true'; then\n" +
+                "  \"$KSUD\" kazezygisk on 2>&1\n" +
+                "fi\n" +
                 "echo KAZEZYGISK_ENSURE_DONE\n";
     }
 
@@ -1719,10 +1807,30 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void setHandoffProgressAt(String text, long handoffStart) {
+        setHandoffProgress(text + String.format(Locale.US, "  (t=%.1fs)",
+                Math.max(0, SystemClock.elapsedRealtime() - handoffStart) / 1000.0));
+    }
+
     private String runHandoffScript(String script, int timeoutMs) {
         String out = "";
         for (int attempt = 0; attempt < 3; attempt++) {
             out = SuManagerSupport.runRootScript(script, timeoutMs);
+            if (out != null && !out.trim().isEmpty()
+                    && !out.contains("REBIRTH_SU_CLIENT_ERROR")) {
+                return out;
+            }
+            try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+        }
+        return out == null ? "" : out;
+    }
+
+    private String runHandoffScriptStreaming(String script, int timeoutMs,
+                                             String tag, long handoffStart) {
+        String out = "";
+        for (int attempt = 0; attempt < 3; attempt++) {
+            out = SuManagerSupport.runRootScriptStreaming(script, timeoutMs,
+                    line -> appendHandoffLogLine(handoffStart, tag, line));
             if (out != null && !out.trim().isEmpty()
                     && !out.contains("REBIRTH_SU_CLIENT_ERROR")) {
                 return out;
@@ -1753,9 +1861,20 @@ public class MainActivity extends AppCompatActivity {
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
         final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
+        final boolean doHardening = autoHardening;
         handoffInProgress = true;
         handoffProgressText = kazeSu
                 ? "Staging helper and patched LKMs…" : "Staging helper and manager setup…";
+        synchronized (liveHandoffLog) {
+            liveHandoffLog.setLength(0);
+        }
+        lastLiveLogPostAt = 0;
+        main.post(() -> {
+            if (b != null) {
+                b.handoffLiveLog.setText("");
+                b.handoffLiveLog.setVisibility(View.GONE);
+            }
+        });
         renderHandoffCard();
 
         new Thread(() -> {
@@ -1768,30 +1887,37 @@ public class MainActivity extends AppCompatActivity {
             String hardeningResult = "";
             boolean loaded = false;
             try {
+                appendHandoffLogLine(handoffStart, "handoff", "staging assets");
                 stageAllAssetsToCache(kazeSu);
                 tStage = SystemClock.elapsedRealtime();
-                result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
+                appendHandoffLogLine(handoffStart, "handoff", "preload");
+                setHandoffProgressAt(kazeSu ? "Loading patched kernelsu.ko…"
+                        : "Preparing manager setup…", handoffStart);
+                result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                         pkg, android.os.Process.myUid(), cacheDir, ksudPath,
-                        kazeSu, avcSpoof, knownManager), 15_000);
+                        kazeSu, avcSpoof, knownManager), 15_000, "preload", handoffStart);
                 if (result.contains("REBIRTH_SU_STAGE_MISSING")) {
                     // Fallback if the root shell could not read the app cache.
+                    appendHandoffLogLine(handoffStart, "handoff", "staging fallback via Shizuku");
                     engine.installSuHelperBlocking();
                     if (kazeSu) {
                         engine.installKernelsuLkmBlocking();
                         engine.installSusfsLkmBlocking();
                     }
-                    result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
+                    result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                             pkg, android.os.Process.myUid(), cacheDir, ksudPath,
-                            kazeSu, avcSpoof, knownManager), 15_000);
+                            kazeSu, avcSpoof, knownManager), 15_000, "preload", handoffStart);
                 }
                 tPreload = SystemClock.elapsedRealtime();
                 if (!result.contains("REBIRTH_SU_NO_LIB")) {
-                    setHandoffProgress("Starting " + label + " late-load & manager…");
-                    result += runHandoffScript(
+                    appendHandoffLogLine(handoffStart, "handoff", "late-load start");
+                    setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
+                    result += runHandoffScriptStreaming(
                             SuManagerSupport.buildLateLoadScript(pkg, ksudPath, knownManager),
-                            45_000);
+                            45_000, "late", handoffStart);
                 }
                 tLate = SystemClock.elapsedRealtime();
+                appendHandoffLogLine(handoffStart, "handoff", "late-load wait done");
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
                 loaded = result.contains("REBIRTH_SU_LOADED")
                         || result.contains("REBIRTH_SU_PATCHED_RC=0")
@@ -1810,16 +1936,21 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
-                if (loaded) {
-                    // Apply stealth + selected hide mode after late-load finished
-                    // restarting the manager, so we do not race KazeZygisk setup.
-                    setHandoffProgress("Applying " + (!kazeSu ? "generic hardening"
+                if (loaded && doHardening) {
+                    // Apply selected hide mode after late-load setup completed.
+                    String hLabel = !kazeSu ? "generic hardening"
                             : ("manual".equals(hardeningMode)
-                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)")) + "…");
-                    String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind);
+                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)");
+                    appendHandoffLogLine(handoffStart, "handoff", "hardening: " + hLabel);
+                    setHandoffProgressAt("Applying " + hLabel + "…", handoffStart);
+                    String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,
+                            line -> appendHandoffLogLine(handoffStart, "harden", line));
                     hardeningResult = hardeningOut;
                     result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
                             + hardeningOut;
+                } else if (loaded) {
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            "hardening disabled — root handoff only");
                 }
                 final boolean hardenedNow = hardeningResult.contains("SUSFS_HARDEN_DONE")
                         || hardeningResult.contains("HARDEN_DONE");
@@ -1834,6 +1965,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             } catch (Throwable t) {
                 result = result + "\nREBIRTH_SU_ERROR: " + t;
+                appendHandoffLogLine(handoffStart, "handoff", "error: " + t);
                 tPreload = tLate = SystemClock.elapsedRealtime();
             }
             final long finalDuration = SystemClock.elapsedRealtime() - handoffStart;
@@ -1849,16 +1981,25 @@ public class MainActivity extends AppCompatActivity {
             final boolean hardened = hardeningOut.contains("SUSFS_HARDEN_DONE")
                     || hardeningOut.contains("HARDEN_DONE");
             final boolean shellOk = (su != null && su.contains("uid=0")) || hardened;
-            setHandoffProgress("Finalizing handoff…");
+            final boolean hardeningSkipped = nowLoaded && !doHardening;
+            setHandoffProgressAt("Finalizing handoff…", handoffStart);
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
                 engine.retireEngine();
                 if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }
+            final String finalLog;
+            synchronized (liveHandoffLog) {
+                finalLog = liveHandoffLog.toString();
+            }
             main.post(() -> {
                 handoffInProgress = false;
                 if (nowLoaded) lastHandoffDurationMs = finalDuration;
+                if (b != null && !finalLog.isEmpty()) {
+                    b.handoffLiveLog.setText(finalLog);
+                    b.handoffLiveLog.setVisibility(View.VISIBLE);
+                }
                 if (hardeningOut.contains("enforce=Enforcing")) selinuxState = "Enforcing";
                 else if (hardeningOut.contains("enforce=Permissive")) selinuxState = "Permissive";
                 else if (su.contains("Permissive")) selinuxState = "Permissive";
@@ -1867,6 +2008,8 @@ public class MainActivity extends AppCompatActivity {
                     String clean = hardeningOut.replace("__REBIRTH_SU_END__", "").trim();
                     if (clean.length() > 1500) clean = clean.substring(clean.length() - 1500);
                     hardeningStatusText = clean;
+                } else if (hardeningSkipped) {
+                    hardeningStatusText = "Hardening skipped (auto hardening disabled in Hardening card).";
                 }
                 String toast;
                 if (out.contains("REBIRTH_SU_HELPER_FAILED")) {
@@ -1875,6 +2018,8 @@ public class MainActivity extends AppCompatActivity {
                     toast = "Handoff failed: libksud.so not found";
                 } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
+                } else if (hardeningSkipped) {
+                    toast = "Root assigned to " + label + " (hardening skipped)";
                 } else if (hardened) {
                     toast = "Root assigned to " + label + " + hardening applied";
                 } else if (shellOk) {

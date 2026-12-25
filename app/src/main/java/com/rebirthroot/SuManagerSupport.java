@@ -197,6 +197,10 @@ final class SuManagerSupport {
             s.append("done\n");
         }
         s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
+        s.append("rm -f /data/local/tmp/rebirthroot/late-load-done 2>/dev/null\n");
+        s.append("mkdir -p /data/adb/boot-completed.d 2>/dev/null\n");
+        s.append("printf '#!/system/bin/sh\\ntouch /data/local/tmp/rebirthroot/late-load-done\\n' > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         // Write allowlist + feature config once before loading the module so the
         // kernel's init-time loader sees RebirthRoot allowed and the common
         // features enabled; avc_spoof is only written for managers that have it.
@@ -264,14 +268,15 @@ final class SuManagerSupport {
             s.append("fi\n");
         }
         s.append("echo REBIRTH_SU_LATE_RC=$?\n");
-        // late-load daemonizes; wait for its detached worker (comm libksud.so) to
-        // finish userspace setup instead of waiting for a manager restart.
+        // late-load daemonizes; our boot-completed.d marker fires at the end of
+        // its setup, so wait for that instead of the manager UI process.
         s.append("i=0\n");
-        s.append("while [ $i -lt 300 ]; do\n");
-        s.append("  if ! pidof libksud.so >/dev/null 2>&1; then break; fi\n");
-        s.append("  sleep 0.1\n");
+        s.append("while [ $i -lt 160 ]; do\n");
+        s.append("  [ -f /data/local/tmp/rebirthroot/late-load-done ] && break\n");
+        s.append("  sleep 0.05\n");
         s.append("  i=$((i+1))\n");
         s.append("done\n");
+        s.append("echo \"late_marker=$([ -f /data/local/tmp/rebirthroot/late-load-done ] && echo yes || echo no)\"\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
@@ -284,8 +289,14 @@ final class SuManagerSupport {
      * enforcing, so the sequence can still report module readiness.
      */
     static String runRootScript(String script, int timeoutMs) {
+        return runRootScriptStreaming(script, timeoutMs, null);
+    }
+
+    static String runRootScriptStreaming(String script, int timeoutMs,
+                                         java.util.function.Consumer<String> lineSink) {
         Socket socket = new Socket();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
+        StringBuilder line = new StringBuilder();
         try {
             socket.connect(new InetSocketAddress("127.0.0.1", EngineManager.ROOT_SHELL_PORT), 1500);
             socket.setSoTimeout(400);
@@ -296,13 +307,36 @@ final class SuManagerSupport {
 
             long deadline = System.currentTimeMillis() + timeoutMs;
             byte[] buffer = new byte[4096];
-            while (System.currentTimeMillis() < deadline) {
+            boolean sentinel = false;
+            while (System.currentTimeMillis() < deadline && !sentinel) {
                 try {
                     int count = in.read(buffer);
                     if (count < 0) break;
                     output.write(buffer, 0, count);
-                    if (output.toString(StandardCharsets.UTF_8).contains("__REBIRTH_SU_END__")) break;
+                    String chunk = new String(buffer, 0, count, StandardCharsets.UTF_8);
+                    for (int i = 0; i < chunk.length(); i++) {
+                        char c = chunk.charAt(i);
+                        if (c == '\n') {
+                            String ln = line.toString().replace("\r", "");
+                            line.setLength(0);
+                            if (ln.equals("__REBIRTH_SU_END__")) {
+                                sentinel = true;
+                                break;
+                            }
+                            if (lineSink != null && !ln.isEmpty()) {
+                                try { lineSink.accept(ln); } catch (Throwable ignored) {}
+                            }
+                        } else if (c != '\r') {
+                            line.append(c);
+                        }
+                    }
                 } catch (SocketTimeoutException ignored) {
+                }
+            }
+            if (!line.isEmpty() && lineSink != null) {
+                String ln = line.toString();
+                if (!ln.equals("__REBIRTH_SU_END__")) {
+                    try { lineSink.accept(ln); } catch (Throwable ignored) {}
                 }
             }
         } catch (Throwable t) {
