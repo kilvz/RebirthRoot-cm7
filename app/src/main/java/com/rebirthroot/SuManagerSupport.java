@@ -173,8 +173,9 @@ final class SuManagerSupport {
      */
     static String buildPreloadKernelsuScript(String selectedPackage, int appUid,
                                              String cacheDir, String ksudPath,
-                                             boolean loadPatchedKernel, boolean avcSpoof,
-                                             boolean knownManager) {
+                                             boolean loadPatchedKernel, boolean includeSusfsGuard,
+                                             String lkmAsset, boolean cleanupKazeZygisk,
+                                             boolean avcSpoof, boolean knownManager) {
         StringBuilder s = new StringBuilder();
         s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
         s.append("D=/data/local/tmp/rebirthroot\n");
@@ -187,7 +188,9 @@ final class SuManagerSupport {
         s.append("else MISS=1; fi\n");
         s.append("[ -x \"$H\" ] || MISS=1\n");
         if (loadPatchedKernel) {
-            s.append("for f in android14-6.1_kernelsu.ko android14-6.1_susfs_guard_lkm.ko; do\n");
+            s.append("for f in ").append(lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset);
+            if (includeSusfsGuard) s.append(" android14-6.1_susfs_guard_lkm.ko");
+            s.append("; do\n");
             s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
             s.append("  if [ -s \"$C\" ]; then\n");
             s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
@@ -219,6 +222,12 @@ final class SuManagerSupport {
                 .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
                 .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        if (cleanupKazeZygisk) {
+            s.append("if ! ps -A 2>/dev/null | grep -qi kazezygisk; then\n");
+            s.append("  rm -rf /data/system/kazezygisk /data/adb/ksu/kazezygisk /data/adb/modules/kazezygisk_hide 2>/dev/null\n");
+            s.append("  rm -f /data/adb/ksu/.kazezygisk 2>/dev/null\n");
+            s.append("fi\n");
+        }
         // Write allowlist + feature config once before loading the module so the
         // kernel's init-time loader sees RebirthRoot allowed and the common
         // features enabled; avc_spoof is only written for managers that have it.
@@ -254,11 +263,12 @@ final class SuManagerSupport {
      * socket/SELinux access right after the module switches SELinux back to
      * enforcing; the app only needs the loader output to know it succeeded.
      */
-    static String buildModuleLoadScript() {
+    static String buildModuleLoadScript(String lkmAsset) {
+        String asset = lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset;
         StringBuilder s = new StringBuilder();
         s.append("D=/data/local/tmp/rebirthroot\n");
         s.append("H=\"$D/rebirth_su\"\n");
-        s.append("PATCHED=\"$D/android14-6.1_kernelsu.ko\"\n");
+        s.append("PATCHED=\"$D/").append(asset).append("\"\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
         s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
         s.append("  echo REBIRTH_SU_END\n");

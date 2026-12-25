@@ -161,12 +161,16 @@ public class MainActivity extends AppCompatActivity {
         if (avcSpoof) s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
         s.append("fi\n");
-        s.append("if [ -d /data/system/kazezygisk ]; then\n");
-        s.append("  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n");
+        s.append("# KazeZygisk belongs to KazeSU; remove stale leftovers when no monitor runs.\n");
+        s.append("if ! ps -A 2>/dev/null | grep -qi kazezygisk; then\n");
+        s.append("  rm -rf /data/system/kazezygisk /data/adb/ksu/kazezygisk /data/adb/modules/kazezygisk_hide 2>/dev/null\n");
+        s.append("  rm -f /data/adb/ksu/.kazezygisk 2>/dev/null\n");
+        s.append("  echo \"kazezygisk_leftovers=removed\"\n");
+        s.append("else\n");
+        s.append("  echo \"kazezygisk_leftovers=running, kept\"\n");
         s.append("fi\n");
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
-        s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
         s.append("echo HARDEN_DONE\n");
         return s.toString();
     }
@@ -1584,18 +1588,24 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
-    private void stageAllAssetsToCache(boolean includeKazeLkms) throws Exception {
+    private void stageAllAssetsToCache(SuManagerSupport.ManagerKind kind) throws Exception {
         int helperStaged = prefs == null ? -1 : prefs.getInt("staged_helper_version", -1);
         boolean helperForce = helperStaged != BuildConfig.VERSION_CODE;
         extractAssetToCache("rebirth_su", helperForce);
         if (helperForce && prefs != null) {
             prefs.edit().putInt("staged_helper_version", BuildConfig.VERSION_CODE).apply();
         }
-        if (!includeKazeLkms) return;
+        boolean kaze = kind == SuManagerSupport.ManagerKind.KAZESU;
+        boolean baka = kind == SuManagerSupport.ManagerKind.BAKASU;
+        if (!kaze && !baka) return;
         int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
         boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
-        extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
-        extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
+        if (kaze) {
+            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
+        } else {
+            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, lkmForce);
+        }
         if (lkmForce && prefs != null) {
             prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
         }
@@ -2017,11 +2027,15 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable ignored) {}
         final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
+        final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
+        final boolean patchedLkm = kazeSu || bakaSu;
+        final String patchedLkmAsset = kazeSu
+                ? EngineManager.KERNELSU_LKM_ASSET : EngineManager.BAKASU_LKM_ASSET;
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
         final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
         final boolean doHardening = autoHardening;
         handoffInProgress = true;
-        handoffProgressText = kazeSu
+        handoffProgressText = patchedLkm
                 ? "Staging helper and patched LKMs…" : "Staging helper and manager setup…";
         synchronized (liveHandoffLog) {
             liveHandoffLog.setLength(0);
@@ -2046,14 +2060,15 @@ public class MainActivity extends AppCompatActivity {
             boolean loaded = false;
             try {
                 appendHandoffLogLine(handoffStart, "handoff", "staging assets");
-                stageAllAssetsToCache(kazeSu);
+                stageAllAssetsToCache(kind);
                 tStage = SystemClock.elapsedRealtime();
                 appendHandoffLogLine(handoffStart, "handoff", "preload");
-                setHandoffProgressAt(kazeSu ? "Loading patched kernelsu.ko…"
+                setHandoffProgressAt(patchedLkm ? "Loading patched kernelsu.ko…"
                         : "Preparing manager setup…", handoffStart);
                 result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                         pkg, android.os.Process.myUid(), cacheDir, ksudPath,
-                        kazeSu, avcSpoof, knownManager), 15_000, "preload", handoffStart);
+                        patchedLkm, kazeSu, patchedLkmAsset, !kazeSu,
+                        avcSpoof, knownManager), 15_000, "preload", handoffStart);
                 if (result.contains("REBIRTH_SU_STAGE_MISSING")) {
                     // Fallback if the root shell could not read the app cache.
                     appendHandoffLogLine(handoffStart, "handoff", "staging fallback via Shizuku");
@@ -2061,22 +2076,29 @@ public class MainActivity extends AppCompatActivity {
                     if (kazeSu) {
                         engine.installKernelsuLkmBlocking();
                         engine.installSusfsLkmBlocking();
+                    } else if (bakaSu) {
+                        engine.installBakasuLkmBlocking();
                     }
                     result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                             pkg, android.os.Process.myUid(), cacheDir, ksudPath,
-                            kazeSu, avcSpoof, knownManager), 15_000, "preload", handoffStart);
+                            patchedLkm, kazeSu, patchedLkmAsset, !kazeSu,
+                            avcSpoof, knownManager), 15_000, "preload", handoffStart);
                 }
                 boolean preloadLoaded = false;
-                if (kazeSu && !result.contains("REBIRTH_SU_NO_LIB")) {
+                if (patchedLkm && !result.contains("REBIRTH_SU_NO_LIB")) {
                     appendHandoffLogLine(handoffStart, "handoff", "loading patched kernelsu.ko");
-                    String loadScript = SuManagerSupport.buildModuleLoadScript();
+                    String loadScript = SuManagerSupport.buildModuleLoadScript(patchedLkmAsset);
                     String loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
                             line -> appendHandoffLogLine(handoffStart, "load", line));
                     if (loadOut.contains("REBIRTH_SU_STAGE_MISSING")) {
                         appendHandoffLogLine(handoffStart, "handoff", "staging fallback via Shizuku");
                         engine.installSuHelperBlocking();
-                        engine.installKernelsuLkmBlocking();
-                        engine.installSusfsLkmBlocking();
+                        if (kazeSu) {
+                            engine.installKernelsuLkmBlocking();
+                            engine.installSusfsLkmBlocking();
+                        } else {
+                            engine.installBakasuLkmBlocking();
+                        }
                         loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
                                 line -> appendHandoffLogLine(handoffStart, "load", line));
                     }
@@ -2100,7 +2122,7 @@ public class MainActivity extends AppCompatActivity {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load running in ksu domain");
                         setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
-                    } else if (kazeSu && ksuLoadedAfterPreload) {
+                    } else if (ksuLoadedAfterPreload && (kazeSu || bakaSu)) {
                         lateViaSu = true;
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
@@ -2112,7 +2134,7 @@ public class MainActivity extends AppCompatActivity {
                         result += runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
                     }
                     boolean markerSeen = waitForLateMarker(cacheDir, 15_000, handoffStart);
-                    if (!markerSeen && kazeSu && ksuLoadedAfterPreload && !lateViaSu) {
+                    if (!markerSeen && patchedLkm && ksuLoadedAfterPreload && !lateViaSu) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load marker timeout — retrying via su");
                         result += executeRootScriptStreaming(lateScript, 45_000,
