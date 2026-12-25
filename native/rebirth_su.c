@@ -206,6 +206,57 @@ static int cmd_feature_set(uint32_t id, uint64_t value)
     return rc == 0 ? 0 : 1;
 }
 
+static int cmd_prepare(long uid_long, int avc_spoof_supported)
+{
+    if (uid_long < 0 || uid_long > 200000) return 2;
+    int allow_rc = cmd_allowlist_add("com.rebirthroot", uid_long);
+    ensure_dir();
+    uint8_t *data = NULL; size_t len = 0;
+    int rc = read_all(FEATURE_PATH, &data, &len);
+    if (rc < 0) { fprintf(stderr, "read feature config: %s\n", strerror(errno)); return 1; }
+    uint32_t count = 0;
+    if (rc == 0) {
+        if (len < 12) { fprintf(stderr, "feature config too small\n"); free(data); return 1; }
+        uint32_t magic, ver;
+        memcpy(&magic, data, 4); memcpy(&ver, data + 4, 4); memcpy(&count, data + 8, 4);
+        if (magic != KSU_MAGIC || ver != FEATURE_VERSION || len != 12 + (size_t)count * 12) {
+            fprintf(stderr, "feature config invalid magic/version/len\n"); free(data); return 1;
+        }
+    } else {
+        len = 12; data = calloc(1, len);
+        if (!data) return 1;
+        uint32_t magic = KSU_MAGIC, ver = FEATURE_VERSION;
+        memcpy(data, &magic, 4); memcpy(data + 4, &ver, 4); count = 0;
+    }
+    uint32_t ids[3] = { 0, 4, 10003 };          /* su_compat, selinux_hide, avc_spoof */
+    uint64_t values[3] = { 1, 1, 0 };
+    size_t entry_count = avc_spoof_supported ? 3 : 2;
+    for (size_t k = 0; k < entry_count; k++) {
+        uint32_t id = ids[k]; uint64_t value = values[k];
+        int found = -1;
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t entry_id;
+            memcpy(&entry_id, data + 12 + (size_t)i * 12, 4);
+            if (entry_id == id) { found = (int)i; break; }
+        }
+        if (found < 0) {
+            uint8_t *grown = realloc(data, len + 12);
+            if (!grown) { free(data); return 1; }
+            data = grown;
+            memcpy(data + len, &id, 4); memcpy(data + len + 4, &value, 8);
+            len += 12; count++;
+            memcpy(data + 8, &count, 4);
+        } else {
+            memcpy(data + 12 + (size_t)found * 12 + 4, &value, 8);
+        }
+    }
+    rc = write_all_atomic(FEATURE_PATH, data, len);
+    free(data);
+    if (rc != 0) { fprintf(stderr, "write feature config: %s\n", strerror(errno)); return 1; }
+    printf("prepared com.rebirthroot uid=%ld\n", uid_long);
+    return allow_rc == 0 ? 0 : 1;
+}
+
 static int cmd_feature_show(void)
 {
     uint8_t *data = NULL; size_t len = 0;
@@ -226,11 +277,13 @@ static int cmd_feature_show(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: rebirth_su allowlist-add <package> <uid> | allowlist-show | feature-set <id> <value> | feature-show\n");
+        fprintf(stderr, "usage: rebirth_su allowlist-add <package> <uid> | prepare <uid> <avc_spoof:0|1> | allowlist-show | feature-set <id> <value> | feature-show\n");
         return 2;
     }
     if (!strcmp(argv[1], "allowlist-add") && argc == 4)
         return cmd_allowlist_add(argv[2], strtol(argv[3], NULL, 10));
+    if (!strcmp(argv[1], "prepare") && (argc == 3 || argc == 4))
+        return cmd_prepare(strtol(argv[2], NULL, 10), argc == 4 ? atoi(argv[3]) : 1);
     if (!strcmp(argv[1], "allowlist-show")) return cmd_allowlist_show();
     if (!strcmp(argv[1], "feature-set") && argc == 4)
         return cmd_feature_set((uint32_t)strtoul(argv[2], NULL, 10), strtoull(argv[3], NULL, 10));
