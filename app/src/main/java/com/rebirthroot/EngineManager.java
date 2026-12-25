@@ -47,6 +47,12 @@ public final class EngineManager {
     public static final String BAKASU_LKM_ASSET = "android14-6.1_kernelsu_bakasu.ko";
     public static final String BAKASU_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_bakasu.ko";
+    public static final String OFFICIAL_KSU_LKM_ASSET = "android14-6.1_kernelsu_ksu.ko";
+    public static final String OFFICIAL_KSU_LKM_PATH =
+            "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_ksu.ko";
+    public static final String NEXT_LKM_ASSET = "android14-6.1_kernelsu_next.ko";
+    public static final String NEXT_LKM_PATH =
+            "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_next.ko";
     public static final int ROOT_SHELL_PORT = 14444;
     public static final int SHIZUKU_REQUEST_CODE = 4107;
 
@@ -618,6 +624,30 @@ public final class EngineManager {
             return true;
         } catch (Throwable t) {
             lastError = "bakasu lkm install: " + t;
+            return false;
+        }
+    }
+
+    public boolean installOfficialKsuLkmBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            installAsset(current, OFFICIAL_KSU_LKM_ASSET, OFFICIAL_KSU_LKM_PATH);
+            return true;
+        } catch (Throwable t) {
+            lastError = "official kernelsu lkm install: " + t;
+            return false;
+        }
+    }
+
+    public boolean installNextLkmBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            installAsset(current, NEXT_LKM_ASSET, NEXT_LKM_PATH);
+            return true;
+        } catch (Throwable t) {
+            lastError = "kernelsu next lkm install: " + t;
             return false;
         }
     }

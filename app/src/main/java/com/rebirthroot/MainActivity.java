@@ -1612,14 +1612,20 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean kaze = kind == SuManagerSupport.ManagerKind.KAZESU;
         boolean baka = kind == SuManagerSupport.ManagerKind.BAKASU;
-        if (!kaze && !baka) return;
+        boolean ksu = kind == SuManagerSupport.ManagerKind.KERNELSU;
+        boolean next = kind == SuManagerSupport.ManagerKind.NEXT;
+        if (!kaze && !baka && !ksu && !next) return;
         int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
         boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
         if (kaze) {
             extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
             extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
-        } else {
+        } else if (baka) {
             extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, lkmForce);
+        } else if (ksu) {
+            extractAssetToCache(EngineManager.OFFICIAL_KSU_LKM_ASSET, lkmForce);
+        } else {
+            extractAssetToCache(EngineManager.NEXT_LKM_ASSET, lkmForce);
         }
         if (lkmForce && prefs != null) {
             prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
@@ -2043,9 +2049,14 @@ public class MainActivity extends AppCompatActivity {
         final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
-        final boolean patchedLkm = kazeSu || bakaSu;
+        final boolean officialKsu = kind == SuManagerSupport.ManagerKind.KERNELSU;
+        final boolean nextKsu = kind == SuManagerSupport.ManagerKind.NEXT;
+        final boolean patchedLkm = kazeSu || bakaSu || officialKsu || nextKsu;
         final String patchedLkmAsset = kazeSu
-                ? EngineManager.KERNELSU_LKM_ASSET : EngineManager.BAKASU_LKM_ASSET;
+                ? EngineManager.KERNELSU_LKM_ASSET
+                : bakaSu ? EngineManager.BAKASU_LKM_ASSET
+                : officialKsu ? EngineManager.OFFICIAL_KSU_LKM_ASSET
+                : EngineManager.NEXT_LKM_ASSET;
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
         final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
         final boolean doHardening = autoHardening;
@@ -2093,6 +2104,10 @@ public class MainActivity extends AppCompatActivity {
                         engine.installSusfsLkmBlocking();
                     } else if (bakaSu) {
                         engine.installBakasuLkmBlocking();
+                    } else if (officialKsu) {
+                        engine.installOfficialKsuLkmBlocking();
+                    } else if (nextKsu) {
+                        engine.installNextLkmBlocking();
                     }
                     result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                             pkg, android.os.Process.myUid(), cacheDir, ksudPath,
@@ -2111,8 +2126,12 @@ public class MainActivity extends AppCompatActivity {
                         if (kazeSu) {
                             engine.installKernelsuLkmBlocking();
                             engine.installSusfsLkmBlocking();
-                        } else {
+                        } else if (bakaSu) {
                             engine.installBakasuLkmBlocking();
+                        } else if (officialKsu) {
+                            engine.installOfficialKsuLkmBlocking();
+                        } else if (nextKsu) {
+                            engine.installNextLkmBlocking();
                         }
                         loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
                                 line -> appendHandoffLogLine(handoffStart, "load", line));
@@ -2137,7 +2156,7 @@ public class MainActivity extends AppCompatActivity {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load running in ksu domain");
                         setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
-                    } else if (ksuLoadedAfterPreload && (kazeSu || bakaSu)) {
+                    } else if (ksuLoadedAfterPreload && patchedLkm) {
                         lateViaSu = true;
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
