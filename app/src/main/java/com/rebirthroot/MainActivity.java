@@ -148,15 +148,23 @@ public class MainActivity extends AppCompatActivity {
     private String hardeningMode = "susfs";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
-    private static String buildGenericHardenScript() {
-        return "# Generic hardening for non-KazeSU KernelSU-compatible managers.\n" +
-                "if [ -d /data/system/kazezygisk ]; then\n" +
-                "  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n" +
-                "fi\n" +
-                "setenforce 1 2>&1\n" +
-                "echo \"enforce=$(getenforce)\"\n" +
-                "ls -ldZ /data/system/kazezygisk 2>&1\n" +
-                "echo HARDEN_DONE\n";
+    private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
+        StringBuilder s = new StringBuilder();
+        s.append(SuManagerSupport.ksudPrelude(ksudPath));
+        s.append("# Generic hardening for non-KazeSU KernelSU-compatible managers.\n");
+        s.append("if [ -n \"$KSUD\" ]; then\n");
+        s.append("  \"$KSUD\" feature set selinux_hide 1 2>&1\n");
+        if (avcSpoof) s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
+        s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
+        s.append("fi\n");
+        s.append("if [ -d /data/system/kazezygisk ]; then\n");
+        s.append("  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n");
+        s.append("fi\n");
+        s.append("setenforce 1 2>&1\n");
+        s.append("echo \"enforce=$(getenforce)\"\n");
+        s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("echo HARDEN_DONE\n");
+        return s.toString();
     }
 
     private static String buildManualHardenScript(String ksudPath, boolean auto,
@@ -177,11 +185,9 @@ public class MainActivity extends AppCompatActivity {
         s.append("if [ -d /sys/module/susfs_guard_lkm ]; then \"$KSUD\" susfs unload >/dev/null 2>&1; fi\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
-        s.append("if [ \"$AUTO\" = \"0\" ]; then\n");
-        s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
-        s.append("  \"$KSUD\" feature set selinux_hide 1 2>&1\n");
-        s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
-        s.append("fi\n");
+        s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
+        s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
+        s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
         if (ensureZygisk) s.append("\"$KSUD\" kazezygisk on 2>&1\n");
         s.append("\n");
         s.append("# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n");
@@ -243,11 +249,9 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
-        s.append("if [ \"$AUTO\" = \"0\" ]; then\n");
-        s.append("  \"$KSUD\" feature set avc_spoof 0 2>&1\n");
-        s.append("  \"$KSUD\" feature set selinux_hide 1 2>&1\n");
-        s.append("  \"$KSUD\" feature save >/dev/null 2>&1\n");
-        s.append("fi\n");
+        s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
+        s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
+        s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
         if (ensureZygisk) s.append("\"$KSUD\" kazezygisk on 2>&1\n");
         s.append("\n");
         s.append("# Restore KazeZygisk's own system_file label if it was relabelled manually.\n");
@@ -593,9 +597,10 @@ public class MainActivity extends AppCompatActivity {
             setHardeningMode("manual");
             String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
             String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
-            String script = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU
+            SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
+            String script = kind == SuManagerSupport.ManagerKind.KAZESU
                     ? buildManualHardenScript(ksud, false, true)
-                    : buildGenericHardenScript();
+                    : buildGenericHardenScript(ksud, SuManagerSupport.supportsAvcSpoof(kind));
             runHardeningScript("Manual patch", "HARDEN_DONE",
                     "Manual SELinux patch applied", script, 45_000);
         });
@@ -1631,7 +1636,8 @@ public class MainActivity extends AppCompatActivity {
                                      SuManagerSupport.ManagerKind kind) {
         try {
             if (kind != SuManagerSupport.ManagerKind.KAZESU) {
-                return executeRootScript(buildGenericHardenScript(), 30_000);
+                return executeRootScript(buildGenericHardenScript(
+                        ksudPath, SuManagerSupport.supportsAvcSpoof(kind)), 30_000);
             }
             if ("manual".equals(mode)) {
                 return executeRootScript(buildManualHardenScript(ksudPath, auto, !auto), 45_000);
