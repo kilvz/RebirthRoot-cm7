@@ -435,8 +435,28 @@ static int cmd_insmod(const char *path, int argc, char **argv)
 
     int resolved = 0;
     if (pending_count > 0) {
+        // Android may have kptr_restrict=2 (addresses zero even for root).
+        // Temporarily lower it while reading /proc/kallsyms, then restore.
+        char kptr_old[32];
+        ssize_t kptr_old_len = -1;
+        int kptr_fd = open("/proc/sys/kernel/kptr_restrict", O_RDWR);
+        if (kptr_fd >= 0) {
+            kptr_old_len = read(kptr_fd, kptr_old, sizeof(kptr_old) - 1);
+            if (kptr_old_len > 0) {
+                kptr_old[kptr_old_len] = 0;
+                lseek(kptr_fd, 0, SEEK_SET);
+                if (write(kptr_fd, "0", 1) != 1) {
+                    fprintf(stderr, "insmod: cannot lower kptr_restrict: %s\n", strerror(errno));
+                }
+            }
+        }
         FILE *kf = fopen("/proc/kallsyms", "r");
-        if (!kf) { fprintf(stderr, "insmod: open kallsyms: %s\n", strerror(errno)); free(buf); return 1; }
+        if (!kf) {
+            if (kptr_fd >= 0) close(kptr_fd);
+            fprintf(stderr, "insmod: open kallsyms: %s\n", strerror(errno));
+            free(buf);
+            return 1;
+        }
         char line[512];
         while (fgets(line, sizeof(line), kf)) {
             char *p = line;
@@ -467,12 +487,27 @@ static int cmd_insmod(const char *path, int argc, char **argv)
             if (resolved == pending_count) break;
         }
         fclose(kf);
+        if (kptr_fd >= 0) {
+            if (kptr_old_len > 0) {
+                lseek(kptr_fd, 0, SEEK_SET);
+                ssize_t ignored = write(kptr_fd, kptr_old, (size_t)kptr_old_len);
+                (void)ignored;
+            }
+            close(kptr_fd);
+        }
         if (resolved != pending_count) {
+            int shown = 0;
             for (int i = 0; i < pending_count; i++) {
                 if (!pending[i].found) {
-                    fprintf(stderr, "insmod: unresolved symbol %s\n", pending[i].name);
+                    if (shown < 8) {
+                        fprintf(stderr, "insmod: unresolved symbol %s\n", pending[i].name);
+                    }
+                    shown++;
                     missing++;
                 }
+            }
+            if (missing > 8) {
+                fprintf(stderr, "insmod: ... and %d more unresolved symbols\n", missing - 8);
             }
         }
     }
