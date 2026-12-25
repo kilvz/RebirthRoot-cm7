@@ -148,6 +148,17 @@ public class MainActivity extends AppCompatActivity {
     private String hardeningMode = "susfs";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
+    private static String buildGenericHardenScript() {
+        return "# Generic hardening for non-KazeSU KernelSU-compatible managers.\n" +
+                "if [ -d /data/system/kazezygisk ]; then\n" +
+                "  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n" +
+                "fi\n" +
+                "setenforce 1 2>&1\n" +
+                "echo \"enforce=$(getenforce)\"\n" +
+                "ls -ldZ /data/system/kazezygisk 2>&1\n" +
+                "echo HARDEN_DONE\n";
+    }
+
     private static String buildManualHardenScript(String ksudPath, boolean auto,
                                                   boolean ensureZygisk) {
         StringBuilder s = new StringBuilder();
@@ -582,9 +593,11 @@ public class MainActivity extends AppCompatActivity {
             setHardeningMode("manual");
             String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
             String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
+            String script = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU
+                    ? buildManualHardenScript(ksud, false, true)
+                    : buildGenericHardenScript();
             runHardeningScript("Manual patch", "HARDEN_DONE",
-                    "Manual SELinux patch applied",
-                    buildManualHardenScript(ksud, false, true), 45_000);
+                    "Manual SELinux patch applied", script, 45_000);
         });
         b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
@@ -1482,7 +1495,9 @@ public class MainActivity extends AppCompatActivity {
     private void renderHardeningCard() {
         if (b == null) return;
         boolean enabled = rootDetected && !hardeningBusy;
-        b.btnHardenApply.setEnabled(enabled);
+        String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        b.btnHardenApply.setEnabled(enabled && kazeSu);
         b.btnHardenManual.setEnabled(enabled);
         b.btnHardenDisableAdb.setEnabled(enabled);
         b.btnHardenEnableAdb.setEnabled(enabled);
@@ -1507,19 +1522,25 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
-    private void stageAllAssetsToCache() throws Exception {
-        int staged = prefs == null ? -1 : prefs.getInt("staged_asset_version", -1);
-        boolean force = staged != BuildConfig.VERSION_CODE;
-        extractAssetToCache("rebirth_su", force);
-        extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, force);
-        extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, force);
-        if (force && prefs != null) {
-            prefs.edit().putInt("staged_asset_version", BuildConfig.VERSION_CODE).apply();
+    private void stageAllAssetsToCache(boolean includeKazeLkms) throws Exception {
+        int helperStaged = prefs == null ? -1 : prefs.getInt("staged_helper_version", -1);
+        boolean helperForce = helperStaged != BuildConfig.VERSION_CODE;
+        extractAssetToCache("rebirth_su", helperForce);
+        if (helperForce && prefs != null) {
+            prefs.edit().putInt("staged_helper_version", BuildConfig.VERSION_CODE).apply();
+        }
+        if (!includeKazeLkms) return;
+        int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
+        boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
+        extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
+        extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
+        if (lkmForce && prefs != null) {
+            prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
         }
     }
 
     private File extractSusfsLkmAsset() throws Exception {
-        int staged = prefs == null ? -1 : prefs.getInt("staged_asset_version", -1);
+        int staged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
         return extractAssetToCache(EngineManager.SUSFS_LKM_ASSET,
                 staged != BuildConfig.VERSION_CODE);
     }
@@ -1606,8 +1627,12 @@ public class MainActivity extends AppCompatActivity {
      * Auto mode (handoff) skips steps already handled by preload and leaves
      * KazeZygisk repair to the background thread so Assign root finishes fast.
      */
-    private String applyHardeningNow(String mode, String ksudPath, boolean auto) {
+    private String applyHardeningNow(String mode, String ksudPath, boolean auto,
+                                     SuManagerSupport.ManagerKind kind) {
         try {
+            if (kind != SuManagerSupport.ManagerKind.KAZESU) {
+                return executeRootScript(buildGenericHardenScript(), 30_000);
+            }
             if ("manual".equals(mode)) {
                 return executeRootScript(buildManualHardenScript(ksudPath, auto, !auto), 45_000);
             }
@@ -1658,10 +1683,12 @@ public class MainActivity extends AppCompatActivity {
         renderHardeningCard();
         final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         new Thread(() -> {
-            String out = applyHardeningNow("susfs", ksudPath, false);
-            finishHardening("SUSFS hardening", "SUSFS_HARDEN_DONE",
-                    "SUSFS hardening applied", out);
+            String out = applyHardeningNow("susfs", ksudPath, false, kind);
+            String marker = kind == SuManagerSupport.ManagerKind.KAZESU
+                    ? "SUSFS_HARDEN_DONE" : "HARDEN_DONE";
+            finishHardening("Hardening", marker, "Hardening applied", out);
         }, "rebirth-hardening-susfs").start();
     }
 
@@ -1720,8 +1747,13 @@ public class MainActivity extends AppCompatActivity {
         final String label = SuManagerSupport.packageLabel(pkg);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         final String cacheDir = getCacheDir().getAbsolutePath();
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
+        final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
+        final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
+        final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
         handoffInProgress = true;
-        handoffProgressText = "Staging helper and patched LKMs…";
+        handoffProgressText = kazeSu
+                ? "Staging helper and patched LKMs…" : "Staging helper and manager setup…";
         renderHandoffCard();
 
         new Thread(() -> {
@@ -1734,23 +1766,28 @@ public class MainActivity extends AppCompatActivity {
             String hardeningResult = "";
             boolean loaded = false;
             try {
-                stageAllAssetsToCache();
+                stageAllAssetsToCache(kazeSu);
                 tStage = SystemClock.elapsedRealtime();
                 result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
-                        pkg, android.os.Process.myUid(), cacheDir, ksudPath), 15_000);
+                        pkg, android.os.Process.myUid(), cacheDir, ksudPath,
+                        kazeSu, avcSpoof, knownManager), 15_000);
                 if (result.contains("REBIRTH_SU_STAGE_MISSING")) {
                     // Fallback if the root shell could not read the app cache.
                     engine.installSuHelperBlocking();
-                    engine.installKernelsuLkmBlocking();
-                    engine.installSusfsLkmBlocking();
+                    if (kazeSu) {
+                        engine.installKernelsuLkmBlocking();
+                        engine.installSusfsLkmBlocking();
+                    }
                     result = runHandoffScript(SuManagerSupport.buildPreloadKernelsuScript(
-                            pkg, android.os.Process.myUid(), cacheDir, ksudPath), 15_000);
+                            pkg, android.os.Process.myUid(), cacheDir, ksudPath,
+                            kazeSu, avcSpoof, knownManager), 15_000);
                 }
                 tPreload = SystemClock.elapsedRealtime();
                 if (!result.contains("REBIRTH_SU_NO_LIB")) {
-                    setHandoffProgress("Starting KazeSU late-load & manager…");
+                    setHandoffProgress("Starting " + label + " late-load & manager…");
                     result += runHandoffScript(
-                            SuManagerSupport.buildLateLoadScript(pkg, ksudPath), 45_000);
+                            SuManagerSupport.buildLateLoadScript(pkg, ksudPath, knownManager),
+                            45_000);
                 }
                 tLate = SystemClock.elapsedRealtime();
                 boolean allowShell = result.contains("REBIRTH_SU_ALLOW_SHELL=--allow-shell");
@@ -1774,9 +1811,10 @@ public class MainActivity extends AppCompatActivity {
                 if (loaded) {
                     // Apply stealth + selected hide mode after late-load finished
                     // restarting the manager, so we do not race KazeZygisk setup.
-                    setHandoffProgress("Applying " + ("manual".equals(hardeningMode)
-                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)") + "…");
-                    String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true);
+                    setHandoffProgress("Applying " + (!kazeSu ? "generic hardening"
+                            : ("manual".equals(hardeningMode)
+                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)")) + "…");
+                    String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind);
                     hardeningResult = hardeningOut;
                     result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
                             + hardeningOut;
@@ -1814,7 +1852,7 @@ public class MainActivity extends AppCompatActivity {
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
                 engine.retireEngine();
-                if (hardened) scheduleKazeZygiskEnsure(ksudPath);
+                if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }
             main.post(() -> {
                 handoffInProgress = false;

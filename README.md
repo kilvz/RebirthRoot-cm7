@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.13-cm7** (versionCode 326) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.14-cm7** (versionCode 327) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -39,8 +39,10 @@ Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
 
 - Shizuku (or Shizuku Next) installed and running with the **ADB shell** backend
   (uid 2000). The exploit needs tracefs access from that uid.
-- A supported SU manager for hand-off: KazeSU, KernelSU, BakaSU (ReSukiSU) or
-  another KernelSU-compatible manager.
+- A supported SU manager for hand-off: **KazeSU is fully tested/patched**;
+  KernelSU, KernelSU Next and BakaSU/ReSukiSU use the generic KernelSU-compatible
+  late-load handoff (own embedded kernel, generic hardening) and are partially
+  supported until validated on hardware. Magisk/APatch are not supported.
 - An owned, unlocked-testing device; no flashing is required.
 
 ## Install and run
@@ -107,10 +109,17 @@ handoffs show their total duration on the Handoff card.
 
 The KazeSU handoff bundles the fork's patched `android14-6.1_kernelsu.ko`
 (skip sucompat dispatcher for non-root-allowed `faccessat`, leave `newfstatat`
-unhooked so statx/fstatat timing stays flat) and
-loads it first when `kernelsu` is not already in `/proc/modules`; KazeSU's
-`late-load` then skips the embedded module load and still runs its userspace
-setup. The Zygisk/ptrace side is untouched.
+unhooked so statx/fstatat timing stays flat) and loads it first when `kernelsu`
+is not already in `/proc/modules`; KazeSU's `late-load` then skips the embedded
+module load and still runs its userspace setup. The Zygisk/ptrace side is
+untouched.
+
+For KernelSU, KernelSU Next and BakaSU/ReSukiSU, RebirthRoot stages the allowlist
+(`su_compat=1`, `selinux_hide=1`, plus `avc_spoof=0` only where supported) and
+lets the manager's own `libksud.so late-load` load its embedded `kernelsu.ko`
+(never the KazeSU-patched kernel). Hardening for those managers is generic
+(`setenforce 1` + optional SELinux-label hide); KazeSU-only SUSFS/stealth/
+KazeZygisk actions are skipped, and the Use SUSFS button is disabled.
 
 Package-based findings (KazeSU manager app, Termux, Xposed module metadata)
 require hiding those packages (e.g. HMA/Vector) or uninstalling them; they are
@@ -150,7 +159,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.13-cm7 REBIRTH_VERSION_CODE=326 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.14-cm7 REBIRTH_VERSION_CODE=327 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

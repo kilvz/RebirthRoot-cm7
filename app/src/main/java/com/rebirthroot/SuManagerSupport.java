@@ -90,6 +90,29 @@ final class SuManagerSupport {
         return pkg;
     }
 
+    enum ManagerKind {
+        KAZESU, KERNELSU, NEXT, BAKASU, UNKNOWN
+    }
+
+    static ManagerKind managerKind(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return ManagerKind.UNKNOWN;
+        if (pkg.startsWith("com.kazesu.manager")) return ManagerKind.KAZESU;
+        if ("me.weishu.kernelsu".equals(pkg)) return ManagerKind.KERNELSU;
+        if ("com.rifsxd.ksunext".equals(pkg)) return ManagerKind.NEXT;
+        if ("com.resukisu.resukisu".equals(pkg) || "org.bakasu.bakasu".equals(pkg)) {
+            return ManagerKind.BAKASU;
+        }
+        return ManagerKind.UNKNOWN;
+    }
+
+    static boolean supportsAvcSpoof(ManagerKind kind) {
+        return kind == ManagerKind.KAZESU || kind == ManagerKind.NEXT;
+    }
+
+    static boolean knownLateLoadManager(ManagerKind kind) {
+        return kind != ManagerKind.UNKNOWN;
+    }
+
     static String appLabel(Context context, String pkg) {
         if (pkg == null) return "";
         try {
@@ -149,7 +172,9 @@ final class SuManagerSupport {
      * bundled patched kernelsu.ko when no module is loaded yet.
      */
     static String buildPreloadKernelsuScript(String selectedPackage, int appUid,
-                                             String cacheDir, String ksudPath) {
+                                             String cacheDir, String ksudPath,
+                                             boolean loadPatchedKernel, boolean avcSpoof,
+                                             boolean knownManager) {
         StringBuilder s = new StringBuilder();
         s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
         s.append("D=/data/local/tmp/rebirthroot\n");
@@ -161,45 +186,50 @@ final class SuManagerSupport {
         s.append("  chmod 755 \"$H\" 2>/dev/null\n");
         s.append("else MISS=1; fi\n");
         s.append("[ -x \"$H\" ] || MISS=1\n");
-        s.append("for f in android14-6.1_kernelsu.ko android14-6.1_susfs_guard_lkm.ko; do\n");
-        s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
-        s.append("  if [ -s \"$C\" ]; then\n");
-        s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
-        s.append("    chmod 644 \"$T\" 2>/dev/null\n");
-        s.append("  else MISS=1; fi\n");
-        s.append("  [ -s \"$T\" ] || MISS=1\n");
-        s.append("done\n");
+        if (loadPatchedKernel) {
+            s.append("for f in android14-6.1_kernelsu.ko android14-6.1_susfs_guard_lkm.ko; do\n");
+            s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
+            s.append("  if [ -s \"$C\" ]; then\n");
+            s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
+            s.append("    chmod 644 \"$T\" 2>/dev/null\n");
+            s.append("  else MISS=1; fi\n");
+            s.append("  [ -s \"$T\" ] || MISS=1\n");
+            s.append("done\n");
+        }
         s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
         // Write allowlist + feature config once before loading the module so the
-        // kernel's init-time loader sees RebirthRoot allowed, su_compat and
-        // selinux_hide enabled, and avc_spoof off.
-        s.append("[ -x \"$H\" ] && \"$H\" prepare ").append(appUid).append(" >/dev/null 2>&1\n");
+        // kernel's init-time loader sees RebirthRoot allowed and the common
+        // features enabled; avc_spoof is only written for managers that have it.
+        s.append("[ -x \"$H\" ] && \"$H\" prepare ").append(appUid).append(' ')
+                .append(avcSpoof ? "1" : "0").append(" >/dev/null 2>&1\n");
         appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("echo REBIRTH_SU_LIB=$LIB\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
-        s.append("if echo ").append(shellQuote(selectedPackage)).append(" | grep -q '^com\\.kazesu\\.manager'; then\n");
-        s.append("  ALLOW=\"--allow-shell\"\n");
-        s.append("else\n");
-        s.append("  HELP=$(\"$LIB\" late-load --help 2>&1)\n");
-        s.append("  ALLOW=\"\"\n");
-        s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
-        s.append("fi\n");
+        if (knownManager) {
+            s.append("ALLOW=\"--allow-shell\"\n");
+        } else {
+            s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+            s.append("ALLOW=\"\"\n");
+            s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+        }
         s.append("echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
-        s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
-        s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
-        s.append("else\n");
-        s.append("  PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
-        s.append("  if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
-        s.append("    if [ -n \"$ALLOW\" ]; then\n");
-        s.append("      \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("    else\n");
-        s.append("      \"$LIB\" insmod \"$PATCHED\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("    fi\n");
-        s.append("    echo REBIRTH_SU_PATCHED_RC=$?\n");
-        s.append("  fi\n");
-        s.append("fi\n");
+        if (loadPatchedKernel) {
+            s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
+            s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
+            s.append("else\n");
+            s.append("  PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
+            s.append("  if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
+            s.append("    if [ -n \"$ALLOW\" ]; then\n");
+            s.append("      \"$LIB\" insmod \"$PATCHED\" allow_shell=1 >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("    else\n");
+            s.append("      \"$LIB\" insmod \"$PATCHED\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("    fi\n");
+            s.append("    echo REBIRTH_SU_PATCHED_RC=$?\n");
+            s.append("  fi\n");
+            s.append("fi\n");
+        }
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
     }
@@ -210,7 +240,8 @@ final class SuManagerSupport {
      * and restarts the manager). Pass the real manager package so the final
      * `am start -n <pkg>/...` works.
      */
-    static String buildLateLoadScript(String selectedPackage, String ksudPath) {
+    static String buildLateLoadScript(String selectedPackage, String ksudPath,
+                                      boolean knownManager) {
         StringBuilder s = new StringBuilder();
         appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
@@ -218,21 +249,19 @@ final class SuManagerSupport {
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
         s.append("PKG=").append(selectedPackage).append('\n');
         s.append("OLDPID=$(pidof \"$PKG\" 2>/dev/null)\n");
-        // Pass --allow-shell only when the manager supports it; avoid a
-        // `late-load --help` subprocess spawn on every handoff by trying the
-        // known KazeSU flag layout directly.
-        s.append("if echo \"$PKG\" | grep -q '^com\\.kazesu\\.manager'; then\n");
-        s.append("  ALLOW=\"--allow-shell\"\n");
-        s.append("else\n");
-        s.append("  HELP=$(\"$LIB\" late-load --help 2>&1)\n");
-        s.append("  ALLOW=\"\"\n");
-        s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
-        s.append("fi\n");
-        s.append("if echo \"$PKG\" | grep -q '^com\\.kazesu\\.manager'; then\n");
-        s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("else\n");
-        s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("fi\n");
+        if (knownManager) {
+            s.append("ALLOW=\"--allow-shell\"\n");
+            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+        } else {
+            s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+            s.append("ALLOW=\"\"\n");
+            s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+            s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("else\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("fi\n");
+        }
         s.append("echo REBIRTH_SU_LATE_RC=$?\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
         // late-load daemonizes; wait for it to restart the manager so hardening
