@@ -4,7 +4,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.16-cm7** (versionCode 329) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v1.4.17-cm7** (versionCode 330) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -87,9 +87,10 @@ this direct `su` transport.
 
 Handoff stages assets through the app cache and the live root shell instead of
 re-uploading them over Shizuku, resolves `libksud.so` directly from the manager
-package, batches allowlist/feature setup, skips redundant `ksud` calls,
-and moves `ksud kazezygisk on` to a post-handoff background repair. Completed
-handoffs show their total duration on the Handoff card.
+package, and batches allowlist/feature setup. It lets KazeSU's `late-load`
+restart/open the manager app but waits only for the detached `libksud.so`
+worker, not for the manager UI process. Completed handoffs show their total
+duration on the Handoff card.
 
 - **Use SUSFS (patched KazeSU LKM)** — bundles the patched
   `android14-6.1_susfs_guard_lkm.ko` (KazeSU fork `v1.0.2-cm7.3`, upstream
@@ -159,7 +160,7 @@ cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK
-REBIRTH_VERSION_NAME=v1.4.16-cm7 REBIRTH_VERSION_CODE=329 ./gradlew :app:assembleRelease --no-daemon
+REBIRTH_VERSION_NAME=v1.4.17-cm7 REBIRTH_VERSION_CODE=330 ./gradlew :app:assembleRelease --no-daemon
 ```
 
 `app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`

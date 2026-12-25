@@ -247,17 +247,18 @@ final class SuManagerSupport {
         s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
+        s.append("PKG=").append(selectedPackage).append('\n');
         if (knownManager) {
-            // Pass an empty manager package so late-load skips `am force-stop/start`
-            // (the user opens the manager app manually, which is much faster).
+            // Let the manager's late-load restart/open its own app, but do not
+            // block on its UI process; wait only for the detached worker below.
             s.append("ALLOW=\"--allow-shell\"\n");
-            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
         } else {
             s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
             s.append("ALLOW=\"\"\n");
             s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
             s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
-            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
             s.append("else\n");
             s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
             s.append("fi\n");

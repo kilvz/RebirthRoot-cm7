@@ -145,7 +145,7 @@ public class MainActivity extends AppCompatActivity {
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
     private boolean hardeningBusy;
-    private String hardeningMode = "manual";
+    private String hardeningMode = "susfs";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
     private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
@@ -320,8 +320,14 @@ public class MainActivity extends AppCompatActivity {
         });
 
         prefs = getSharedPreferences("rebirth", MODE_PRIVATE);
-        hardeningMode = prefs.getString("hardening_mode", "manual");
-        if (!"manual".equals(hardeningMode)) hardeningMode = "susfs";
+        if (!prefs.getBoolean("hardening_mode_reset_1417", false)) {
+            hardeningMode = "susfs";
+            prefs.edit().putString("hardening_mode", hardeningMode)
+                    .putBoolean("hardening_mode_reset_1417", true).apply();
+        } else {
+            hardeningMode = prefs.getString("hardening_mode", "susfs");
+            if (!"manual".equals(hardeningMode)) hardeningMode = "susfs";
+        }
         long failedBootWall = prefs.getLong("failed_boot_wall", Long.MIN_VALUE);
         if (failedBootWall != Long.MIN_VALUE) {
             long nowBootWall = System.currentTimeMillis() - SystemClock.elapsedRealtime();
@@ -1780,7 +1786,7 @@ public class MainActivity extends AppCompatActivity {
                 }
                 tPreload = SystemClock.elapsedRealtime();
                 if (!result.contains("REBIRTH_SU_NO_LIB")) {
-                    setHandoffProgress("Starting " + label + " late-load…");
+                    setHandoffProgress("Starting " + label + " late-load & manager…");
                     result += runHandoffScript(
                             SuManagerSupport.buildLateLoadScript(pkg, ksudPath, knownManager),
                             45_000);
