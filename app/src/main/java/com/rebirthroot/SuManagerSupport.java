@@ -244,43 +244,34 @@ final class SuManagerSupport {
             s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
         }
         s.append("echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
-        if (loadPatchedKernel) {
-            s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
-            s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
-            s.append("else\n");
-            s.append("  PATCHED=/data/local/tmp/rebirthroot/android14-6.1_kernelsu.ko\n");
-            s.append("  if [ -s \"$PATCHED\" ] && [ \"${AVER}-${KVER}\" = \"android14-6.1\" ]; then\n");
-            s.append("    RC=0\n");
-            s.append("    if [ -x \"$H\" ]; then\n");
-            // Only load the module here; late-load is started through /system/bin/su
-            // from the app process, which puts libksud in a clean cgroup/env instead
-            // of the root payload's hijacked-daemon cgroup (where libksud's
-            // daemonize step stalled ~32s before starting late-load).
-            s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
-            s.append("      else\n");
-            s.append("        \"$H\" insmod \"$PATCHED\" 2>&1 || RC=$?\n");
-            s.append("      fi\n");
-            s.append("    else\n");
-            s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
-            s.append("      else\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" 2>&1 || RC=$?\n");
-            s.append("      fi\n");
-            s.append("    fi\n");
-            s.append("    if [ $RC -ne 0 ] && [ -x \"$LIB\" ] && ! grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
-            s.append("      echo \"fast insmod failed rc=$RC, falling back to libksud insmod\"\n");
-            s.append("      if [ -n \"$ALLOW\" ]; then\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" allow_shell=1 2>&1; RC=$?\n");
-            s.append("      else\n");
-            s.append("        \"$LIB\" insmod \"$PATCHED\" 2>&1; RC=$?\n");
-            s.append("      fi\n");
-            s.append("    fi\n");
-            s.append("    if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
-            s.append("    echo REBIRTH_SU_PATCHED_RC=$RC\n");
-            s.append("  fi\n");
-            s.append("fi\n");
-        }
+        s.append("echo REBIRTH_SU_END\n");
+        return s.toString();
+    }
+
+    /**
+     * Load the patched kernelsu.ko with the fast helper. Kept as its own
+     * short-lived shell script because the root payload shell may lose its
+     * socket/SELinux access right after the module switches SELinux back to
+     * enforcing; the app only needs the loader output to know it succeeded.
+     */
+    static String buildModuleLoadScript() {
+        StringBuilder s = new StringBuilder();
+        s.append("D=/data/local/tmp/rebirthroot\n");
+        s.append("H=\"$D/rebirth_su\"\n");
+        s.append("PATCHED=\"$D/android14-6.1_kernelsu.ko\"\n");
+        s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
+        s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
+        s.append("  echo REBIRTH_SU_END\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        s.append("if [ ! -x \"$H\" ] || [ ! -s \"$PATCHED\" ]; then\n");
+        s.append("  echo REBIRTH_SU_STAGE_MISSING\n");
+        s.append("  echo REBIRTH_SU_END\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        s.append("RC=0\n");
+        s.append("\"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
+        s.append("echo REBIRTH_SU_PATCHED_RC=$RC\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
     }

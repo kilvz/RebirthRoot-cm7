@@ -2049,10 +2049,31 @@ public class MainActivity extends AppCompatActivity {
                             pkg, android.os.Process.myUid(), cacheDir, ksudPath,
                             kazeSu, avcSpoof, knownManager), 15_000, "preload", handoffStart);
                 }
+                boolean preloadLoaded = false;
+                if (kazeSu && !result.contains("REBIRTH_SU_NO_LIB")) {
+                    appendHandoffLogLine(handoffStart, "handoff", "loading patched kernelsu.ko");
+                    String loadScript = SuManagerSupport.buildModuleLoadScript();
+                    String loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
+                            line -> appendHandoffLogLine(handoffStart, "load", line));
+                    if (loadOut.contains("REBIRTH_SU_STAGE_MISSING")) {
+                        appendHandoffLogLine(handoffStart, "handoff", "staging fallback via Shizuku");
+                        engine.installSuHelperBlocking();
+                        engine.installKernelsuLkmBlocking();
+                        engine.installSusfsLkmBlocking();
+                        loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
+                                line -> appendHandoffLogLine(handoffStart, "load", line));
+                    }
+                    result += "\n" + loadOut;
+                    preloadLoaded = loadOut.contains("REBIRTH_SU_LOADED")
+                            || loadOut.contains("insmod: loaded")
+                            || loadOut.contains("REBIRTH_SU_ALREADY_LOADED")
+                            || loadOut.contains("REBIRTH_SU_PATCHED_RC=0");
+                }
                 tPreload = SystemClock.elapsedRealtime();
                 if (!result.contains("REBIRTH_SU_NO_LIB")) {
                     boolean lateStarted = result.contains("REBIRTH_SU_LATE_STARTED");
-                    boolean ksuLoadedAfterPreload = result.contains("REBIRTH_SU_LOADED")
+                    boolean ksuLoadedAfterPreload = preloadLoaded
+                            || result.contains("REBIRTH_SU_LOADED")
                             || result.contains("REBIRTH_SU_PATCHED_RC=0")
                             || result.contains("REBIRTH_SU_ALREADY_LOADED");
                     String lateScript = SuManagerSupport.buildLateLoadScript(
