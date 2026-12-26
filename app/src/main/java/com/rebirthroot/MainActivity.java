@@ -1974,8 +1974,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static final String[][] KNOWN_LKM_BUILD_IDS = {
+            {"dd67acd05982d8a7e98e3980cb34f7601d466978",
+                    "BakaSU/ReSukiSU patched LKM (direct hooks, no sys_enter tracepoint)"},
             {"f95f45e15bc3d6c6a403940b0fdadd2b11e812c4",
-                    "BakaSU/ReSukiSU patched LKM (faccessat unhooked, v1.4.39+)"},
+                    "OLD BakaSU LKM (faccessat unhooked, but sys_enter tracepoint active)"},
             {"3f1b23ed93753f27e9c08e6c59f3722f99309caa",
                     "OLD BakaSU LKM (faccessat still hooked)"},
             {"3f4807378e52d2bb020034636cc39927e88607bf", "KazeSU patched LKM"},
