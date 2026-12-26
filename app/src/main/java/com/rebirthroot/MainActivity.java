@@ -100,6 +100,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean suRootAvailable;
     private boolean rootProbeActive;
     private boolean rebootRequested;
+    private volatile boolean shizukuRestartInFlight;
+    private long lastShizukuRestartAttemptAt;
     private boolean failedThisBoot;
     private final Runnable rootProbeTicker = new Runnable() {
         @Override
@@ -784,6 +786,82 @@ public class MainActivity extends AppCompatActivity {
         b.suCustomRow.setVisibility("other".equals(suManagerId) ? View.VISIBLE : View.GONE);
     }
 
+    /**
+     * Keep Shizuku available after root handoff. Once a manager is loaded,
+     * restart Shizuku through root (the same native starter Shizuku uses for
+     * ADB/root startup) if its binder has stopped.
+     */
+    private void ensureShizukuAfterRoot(boolean force) {
+        if (shizukuRestartInFlight) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!force && now - lastShizukuRestartAttemptAt < 15000) return;
+        if (!engine.isShizukuInstalled()) return;
+        if (engine.hasShizukuBinder()) return;
+        shizukuRestartInFlight = true;
+        lastShizukuRestartAttemptAt = now;
+        final String pkg = engine.getShizukuPackage();
+        String resolvedNativeDir = null;
+        try {
+            ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+            resolvedNativeDir = ai.nativeLibraryDir;
+        } catch (Throwable ignored) {
+        }
+        final String nativeDir = resolvedNativeDir;
+        new Thread(() -> {
+            try {
+                if (pkg != null && !engine.hasShizukuBinder()) {
+                    startShizukuViaRoot(pkg, nativeDir);
+                }
+                long deadline = SystemClock.elapsedRealtime() + 8000;
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (engine.hasShizukuBinder()) break;
+                    try { Thread.sleep(400); } catch (InterruptedException e) { break; }
+                }
+            } finally {
+                shizukuRestartInFlight = false;
+                main.post(() -> {
+                    if (engine.hasShizukuBinder() && engine.hasShizukuPermission()) {
+                        engine.ensureBound();
+                    }
+                    if (b != null) {
+                        renderShizukuState();
+                        renderAll();
+                    }
+                });
+            }
+        }, "rebirth-shizuku-restart").start();
+    }
+
+    private void startShizukuViaRoot(String pkg, String nativeDir) {
+        String lib = (nativeDir == null || nativeDir.isEmpty())
+                ? "" : nativeDir + "/libshizuku.so";
+        StringBuilder script = new StringBuilder();
+        script.append("PKG=").append(SuManagerSupport.shellQuote(pkg)).append('\n');
+        script.append("LIB=").append(SuManagerSupport.shellQuote(lib)).append('\n');
+        script.append("if [ ! -f \"$LIB\" ]; then LIB=$(find /data/app -path \"*/$PKG*/lib/arm64/libshizuku.so\" 2>/dev/null | head -1); fi\n");
+        script.append("if [ -n \"$LIB\" ] && [ -f \"$LIB\" ]; then\n");
+        script.append("  if head -c 4 \"$LIB\" 2>/dev/null | grep -q ELF; then\n");
+        script.append("    if [ -x \"$LIB\" ]; then \"$LIB\" >/dev/null 2>&1; else\n");
+        script.append("      cp -f \"$LIB\" /data/local/tmp/rebirth_shizuku_starter 2>/dev/null\n");
+        script.append("      chmod 755 /data/local/tmp/rebirth_shizuku_starter 2>/dev/null\n");
+        script.append("      /data/local/tmp/rebirth_shizuku_starter >/dev/null 2>&1\n");
+        script.append("    fi\n");
+        script.append("  else\n");
+        script.append("    sh \"$LIB\" >/dev/null 2>&1\n");
+        script.append("  fi\n");
+        script.append("  echo SHIZUKU_STARTED_BY_ROOT\n");
+        script.append("else\n");
+        script.append("  for S in \"/storage/emulated/0/Android/data/$PKG/start.sh\" \"/sdcard/Android/data/$PKG/start.sh\"; do\n");
+        script.append("    if [ -f \"$S\" ]; then sh \"$S\" >/dev/null 2>&1; echo SHIZUKU_STARTED_LEGACY; break; fi\n");
+        script.append("  done\n");
+        script.append("fi\n");
+        String cmd = script.toString();
+        String out = runSuDirect(cmd, 6000);
+        if (rootScriptFailed(out)) {
+            try { SuManagerSupport.runRootScript(cmd, 6000); } catch (Throwable ignored) {}
+        }
+    }
+
     private void handleShizukuAccess() {
         if (!engine.hasShizukuBinder()) {
             if (!engine.isShizukuInstalled()) {
@@ -1041,7 +1119,88 @@ public class MainActivity extends AppCompatActivity {
         b.btnUnrootReboot.setEnabled(false);
         b.btnUnrootReboot.setText("Rebooting…");
         Toast.makeText(this, "Rebooting to clear root…", Toast.LENGTH_SHORT).show();
-        engine.rebootDevice();
+        new Thread(() -> {
+            boolean issued = tryRebootViaRoot();
+            if (!issued && engine.hasService()) {
+                issued = true;
+                engine.rebootDevice();
+            }
+            if (!issued) {
+                main.post(() -> {
+                    rebootRequested = false;
+                    if (b != null) {
+                        b.btnUnrootReboot.setEnabled(true);
+                        b.btnUnrootReboot.setText("Unroot & Reboot");
+                    }
+                    Toast.makeText(this,
+                            "Reboot failed: Shizuku is off and root reboot did not run",
+                            Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            // If the reboot syscall did not take effect, let the user retry.
+            try { Thread.sleep(8000); } catch (InterruptedException ignored) {}
+            main.post(() -> {
+                if (isFinishing()) return;
+                rebootRequested = false;
+                if (b != null) {
+                    b.btnUnrootReboot.setEnabled(true);
+                    b.btnUnrootReboot.setText("Unroot & Reboot");
+                }
+                Toast.makeText(this, "Reboot command sent, but device is still up",
+                        Toast.LENGTH_LONG).show();
+            });
+        }, "rebirth-reboot").start();
+    }
+
+    /** Reboot without needing Shizuku: use the active root transport. */
+    private boolean tryRebootViaRoot() {
+        if (runRebootCommand("/system/bin/su", "-M", "-c", "echo REBOOT_ISSUED; reboot")) {
+            return true;
+        }
+        try {
+            String out = SuManagerSupport.runRootScript("echo REBOOT_ISSUED; reboot", 3000);
+            if (out != null && out.contains("REBOOT_ISSUED")) return true;
+        } catch (Throwable ignored) {
+        }
+        return runRebootCommand("/system/bin/su", "-c", "echo REBOOT_ISSUED; reboot");
+    }
+
+    private boolean runRebootCommand(String... command) {
+        Process p = null;
+        boolean issued = false;
+        try {
+            p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            InputStream in = p.getInputStream();
+            StringBuilder out = new StringBuilder();
+            long deadline = SystemClock.elapsedRealtime() + 4000;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                while (in.available() > 0) {
+                    int c = in.read();
+                    if (c < 0) break;
+                    out.append((char) c);
+                }
+                if (out.indexOf("REBOOT_ISSUED") >= 0) {
+                    issued = true;
+                    return true;
+                }
+                if (!p.isAlive()) break;
+                try { Thread.sleep(50); } catch (InterruptedException e) { break; }
+            }
+            while (in.available() > 0) {
+                int c = in.read();
+                if (c < 0) break;
+                out.append((char) c);
+            }
+            issued = out.indexOf("REBOOT_ISSUED") >= 0;
+            return issued;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (!issued && p != null) {
+                try { p.destroyForcibly(); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private void renderRootStatusCard() {
@@ -1104,6 +1263,7 @@ public class MainActivity extends AppCompatActivity {
                 suRootAvailable = suRootNow;
                 rootStatusDetail = detail;
                 if (changed && b != null) renderAll();
+                if (rooted && !engine.hasShizukuBinder()) ensureShizukuAfterRoot(false);
             });
         });
     }
@@ -1122,8 +1282,12 @@ public class MainActivity extends AppCompatActivity {
             if (!engine.isShizukuInstalled()) {
                 b.shizukuStatus.setText("Not installed");
                 b.btnShizukuAccess.setText("Install");
+            } else if (rootDetected && shizukuRestartInFlight) {
+                b.shizukuStatus.setText("Restarting Shizuku…");
+                b.btnShizukuAccess.setText("Open");
             } else {
-                b.shizukuStatus.setText("Not running");
+                b.shizukuStatus.setText(rootDetected
+                        ? "Not running — tap to restart" : "Not running");
                 b.btnShizukuAccess.setText("Open");
             }
             b.btnShizukuAccess.setVisibility(View.VISIBLE);
@@ -2356,6 +2520,7 @@ public class MainActivity extends AppCompatActivity {
                 }
                 Toast.makeText(this, toast, Toast.LENGTH_LONG).show();
                 requestRootStatusProbe();
+                if (nowLoaded) ensureShizukuAfterRoot(true);
                 renderHardeningCard();
                 renderAll();
             });
