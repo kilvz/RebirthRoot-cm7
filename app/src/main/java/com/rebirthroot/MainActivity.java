@@ -133,6 +133,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean readyToExploit;
     private String readinessMessage = "Checking phone readiness…";
     private final ExecutorService rootTerminalExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService socketHolderExecutor = Executors.newSingleThreadExecutor();
     private final StringBuilder rootTerminalBuffer = new StringBuilder();
     private String rootTerminalDraft = "";
     private boolean rootTerminalWatcherGuard;
@@ -144,6 +145,7 @@ public class MainActivity extends AppCompatActivity {
     };
     private boolean reducingLoad;
     private boolean handoffInProgress;
+    private boolean socketHolderRequestInFlight;
     private String handoffProgressText = "";
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
@@ -669,6 +671,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnExploitAnyway.setOnClickListener(v -> confirmExploitAnyway());
         b.btnReduceLoad.setOnClickListener(v -> reduceCpuLoad());
         b.btnHandoffRoot.setOnClickListener(v -> assignRootToManager());
+        b.btnSocketHolder.setOnClickListener(v -> requestSocketHolder());
         b.btnTerminalBack.setOnClickListener(v -> showHome());
         b.btnDone.setOnClickListener(v -> {
             runDone = false;
@@ -1099,6 +1102,7 @@ public class MainActivity extends AppCompatActivity {
             renderExploitButton();
             renderHandoffCard();
             renderHardeningCard();
+            renderSocketHolderCard();
             renderSteps();
         }
         renderTerminalStatus();
@@ -1725,6 +1729,115 @@ public class MainActivity extends AppCompatActivity {
         badge.setTextColor(ContextCompat.getColor(this, badgeText));
         state.setText(stateText);
         state.setTextColor(ContextCompat.getColor(this, stateColor));
+    }
+
+    private void renderSocketHolderCard() {
+        boolean show = rootDetected
+                && RootMethod.CVE_2026_143466.id.equals(rootMethod.id);
+        b.socketHolderCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) {
+            socketHolderRequestInFlight = false;
+            return;
+        }
+        boolean active = engine.isSocketHolderActive();
+        if (active) {
+            b.socketHolderStatus.setText("Root-owned holder active");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.success_green));
+            b.socketHolderDetail.setText("The trigger sockets are held by a uid 0 process. Keep the holder alive until reboot; do not kill it.");
+            b.btnSocketHolder.setText("Root-owned holder active");
+            b.btnSocketHolder.setEnabled(false);
+        } else if (socketHolderRequestInFlight) {
+            b.socketHolderStatus.setText("Moving trigger sockets…");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+            b.socketHolderDetail.setText("Starting the root-owned holder and duplicating the open trigger-socket file descriptors.");
+            b.btnSocketHolder.setText("Moving…");
+            b.btnSocketHolder.setEnabled(false);
+        } else {
+            b.socketHolderStatus.setText("Trigger sockets are not held");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            b.socketHolderDetail.setText("Stopping Shizuku or turning off USB debugging while root is active can panic the phone. Move the trigger sockets first if you need to do that.");
+            b.btnSocketHolder.setText("Move the open trigger sockets to a root-owned holder");
+            b.btnSocketHolder.setEnabled(true);
+        }
+    }
+
+    private void requestSocketHolder() {
+        if (socketHolderRequestInFlight || engine.isSocketHolderActive()) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        socketHolderRequestInFlight = true;
+        renderAll();
+        socketHolderExecutor.execute(() -> {
+            boolean helperInstalled = true;
+            try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
+            int pid = engine.getPwnPid();
+            if (pid <= 1) {
+                String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 1500);
+                try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
+            }
+            String result = pid > 1
+                    ? runTerminalCommand(EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1")
+                    : "ENGINE_PID_NOT_FOUND";
+            boolean launched = pid > 1 && result != null
+                    && !result.contains("No such file or directory")
+                    && !result.contains("Permission denied")
+                    && !result.contains("not found");
+            boolean active = false;
+            if (launched) {
+                for (int i = 0; i < 60; i++) {
+                    if (engine.isSocketHolderActive()) { active = true; break; }
+                    String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
+                    if (marker != null && !marker.trim().isEmpty()) {
+                        engine.setSocketHolderActive(true);
+                        active = true;
+                        break;
+                    }
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+                }
+            }
+            final boolean nowActive = active || engine.isSocketHolderActive();
+            final boolean launchOk = launched;
+            main.post(() -> {
+                socketHolderRequestInFlight = false;
+                if (nowActive) {
+                    Toast.makeText(this, "Trigger sockets are now held by a uid 0 process.", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, launchOk
+                                    ? "Holder did not start — check the root transport"
+                                    : "Could not reach the running engine", Toast.LENGTH_LONG).show();
+                }
+                renderAll();
+            });
+        });
+    }
+
+    /** Move the 143466 trigger sockets to a uid 0 holder before retiring Shizuku's engine. */
+    private boolean moveTriggerSocketsToRootHolder() {
+        if (!RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) return false;
+        try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
+        int pid = engine.getPwnPid();
+        if (pid <= 1) {
+            String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 2000);
+            try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
+        }
+        if (pid <= 1) return false;
+        String cmd = EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1";
+        String out = runSuDirect(cmd, 6000);
+        if (out != null && (out.contains("SU_ERROR:") || out.contains("SU_TIMEOUT"))) {
+            try { SuManagerSupport.runRootScript(cmd, 6000); } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < 40; i++) {
+            String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
+            if (marker != null && !marker.trim().isEmpty()) {
+                engine.setSocketHolderActive(true);
+                return true;
+            }
+            if (engine.isSocketHolderActive()) return true;
+            try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+        }
+        return engine.isSocketHolderActive();
     }
 
     private void renderHandoffCard() {
@@ -2477,6 +2590,12 @@ public class MainActivity extends AppCompatActivity {
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
+                if (RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) {
+                    appendHandoffLogLine(handoffStart, "handoff", "moving trigger sockets to root holder");
+                    boolean held = moveTriggerSocketsToRootHolder();
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            held ? "socket holder active" : "socket holder not activated");
+                }
                 engine.retireEngine();
                 if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }
