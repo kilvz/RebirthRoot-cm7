@@ -1957,19 +1957,20 @@ public class MainActivity extends AppCompatActivity {
         boolean ksu = kind == SuManagerSupport.ManagerKind.KERNELSU;
         boolean next = kind == SuManagerSupport.ManagerKind.NEXT;
         if (!kaze && !baka && !ksu && !next) return;
-        int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
-        boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
+        // Always refresh the selected patched LKM in cache so changing the
+        // manual Patched LKM selector takes effect immediately without relying
+        // on the per-app-version staging marker.
         if (kaze) {
-            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
-            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, true);
+            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, true);
         } else if (baka) {
-            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, true);
         } else if (ksu) {
-            extractAssetToCache(EngineManager.OFFICIAL_KSU_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.OFFICIAL_KSU_LKM_ASSET, true);
         } else {
-            extractAssetToCache(EngineManager.NEXT_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.NEXT_LKM_ASSET, true);
         }
-        if (lkmForce && prefs != null) {
+        if (prefs != null) {
             prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
         }
     }
@@ -2427,6 +2428,9 @@ public class MainActivity extends AppCompatActivity {
             String hardeningResult = "";
             boolean loaded = false;
             try {
+                appendHandoffLogLine(handoffStart, "handoff",
+                        "selected manager=" + label + " kind=" + kind
+                                + " patched LKM=" + patchedLkmAsset);
                 appendHandoffLogLine(handoffStart, "handoff", "staging assets");
                 stageAllAssetsToCache(kind);
                 tStage = SystemClock.elapsedRealtime();
