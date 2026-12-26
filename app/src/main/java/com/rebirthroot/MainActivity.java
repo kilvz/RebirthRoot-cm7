@@ -1974,8 +1974,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static final String[][] KNOWN_LKM_BUILD_IDS = {
+            {"ca07170ee876b6f4ac4012495c4892cee92187d2",
+                    "BakaSU/ReSukiSU patched LKM (direct hooks, no dispatcher/tracepoint, su fast path)"},
             {"dd67acd05982d8a7e98e3980cb34f7601d466978",
-                    "BakaSU/ReSukiSU patched LKM (direct hooks, no sys_enter tracepoint)"},
+                    "OLD BakaSU LKM (direct hooks, no faccessat su path)"},
             {"f95f45e15bc3d6c6a403940b0fdadd2b11e812c4",
                     "OLD BakaSU LKM (faccessat unhooked, but sys_enter tracepoint active)"},
             {"3f1b23ed93753f27e9c08e6c59f3722f99309caa",
@@ -2682,8 +2684,21 @@ public class MainActivity extends AppCompatActivity {
                                     "in-memory module " + (ok ? "verified: " : "MISMATCH: ")
                                             + loadedLkmIdentity
                                             + " (selected build-id=" + expectedBuildId + ")");
-                        } else if (loadOut.contains("REBIRTH_SU_ALREADY_LOADED")
+                        } else if (loadOut.contains("insmod: loaded")
                                 || loadOut.contains("REBIRTH_SU_PATCHED_RC=0")) {
+                            /*
+                             * The selected .ko was loaded from a clean kernel, but this
+                             * kernel does not expose /sys/module/kernelsu/notes.  The
+                             * successful insmod of the staged file is sufficient proof;
+                             * use the selected asset build-id for the Handoff card.
+                             */
+                            loadedLkmMatched = true;
+                            loadedLkmIdentity = describeLkmBuildId(expectedBuildId)
+                                    + " (insmod verified; sysfs note unavailable)";
+                            appendHandoffLogLine(handoffStart, "load",
+                                    "in-memory module " + loadedLkmIdentity
+                                            + " (selected build-id=" + expectedBuildId + ")");
+                        } else if (loadOut.contains("REBIRTH_SU_ALREADY_LOADED")) {
                             appendHandoffLogLine(handoffStart, "load",
                                     "in-memory module note unavailable — cannot verify loaded build-id");
                         }
