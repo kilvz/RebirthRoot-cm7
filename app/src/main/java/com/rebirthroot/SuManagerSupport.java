@@ -269,6 +269,7 @@ final class SuManagerSupport {
             if (includeSusfsGuard) s.append(" android14-6.1_susfs_guard_lkm.ko");
             s.append("; do\n");
             s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
+            s.append("  rm -f \"$T\" 2>/dev/null\n");
             s.append("  if [ -s \"$C\" ]; then\n");
             s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
             s.append("    chmod 644 \"$T\" 2>/dev/null\n");
@@ -356,9 +357,11 @@ final class SuManagerSupport {
         s.append("  echo REBIRTH_SU_END\n");
         s.append("  exit 0\n");
         s.append("fi\n");
+        s.append("echo REBIRTH_SU_LKM_SHA256=$(sha256sum \"$PATCHED\" 2>/dev/null | cut -d' ' -f1)\n");
         s.append("RC=0\n");
         s.append("\"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
         s.append("echo REBIRTH_SU_PATCHED_RC=$RC\n");
+        s.append("echo REBIRTH_SU_LOADED_VERSION=$(cat /sys/module/kernelsu/version 2>/dev/null)\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
     }

@@ -1945,6 +1945,31 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
+    private String sha256Asset(String assetName) {
+        try (InputStream in = getAssets().open(assetName)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] digest = md.digest();
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) hex.append(String.format(Locale.US, "%02x", b & 0xff));
+            return hex.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String extractPrefixed(String text, String prefix) {
+        if (text == null) return "";
+        int start = text.indexOf(prefix);
+        if (start < 0) return "";
+        start += prefix.length();
+        int end = text.indexOf('\n', start);
+        if (end < 0) end = text.length();
+        return text.substring(start, end).replace("\r", "").trim();
+    }
+
     private void stageAllAssetsToCache(SuManagerSupport.ManagerKind kind) throws Exception {
         int helperStaged = prefs == null ? -1 : prefs.getInt("staged_helper_version", -1);
         boolean helperForce = helperStaged != BuildConfig.VERSION_CODE;
@@ -2374,7 +2399,12 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Select an installed SU manager first", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (engine.isKernelSuLoaded()) return;
+        if (engine.isKernelSuLoaded()) {
+            Toast.makeText(this,
+                    "A KernelSU module is already loaded — Unroot & Reboot, then run Exploit and Assign root to load the selected .ko",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         final String label = SuManagerSupport.packageLabel(pkg);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         final String cacheDir = getCacheDir().getAbsolutePath();
@@ -2483,6 +2513,17 @@ public class MainActivity extends AppCompatActivity {
                                 line -> appendHandoffLogLine(handoffStart, "load", line));
                     }
                     result += "\n" + loadOut;
+                    try {
+                        String expectedHash = sha256Asset(patchedLkmAsset);
+                        String actualHash = extractPrefixed(loadOut, "REBIRTH_SU_LKM_SHA256=");
+                        if (expectedHash != null && !expectedHash.isEmpty()) {
+                            boolean ok = expectedHash.equalsIgnoreCase(actualHash);
+                            appendHandoffLogLine(handoffStart, "load",
+                                    "selected .ko sha256 " + (ok ? "verified " : "MISMATCH ")
+                                            + expectedHash + (ok ? "" : " actual=" + actualHash));
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     preloadLoaded = loadOut.contains("REBIRTH_SU_LOADED")
                             || loadOut.contains("insmod: loaded")
                             || loadOut.contains("REBIRTH_SU_ALREADY_LOADED")
