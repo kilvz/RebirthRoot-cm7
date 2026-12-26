@@ -1982,7 +1982,9 @@ public class MainActivity extends AppCompatActivity {
                     "OLD BakaSU LKM (faccessat unhooked, but sys_enter tracepoint active)"},
             {"3f1b23ed93753f27e9c08e6c59f3722f99309caa",
                     "OLD BakaSU LKM (faccessat still hooked)"},
-            {"3f4807378e52d2bb020034636cc39927e88607bf", "KazeSU patched LKM"},
+            {"ed4d3ce8d3a77f82cde25b9f252a56d995d05351",
+                    "KazeSU patched LKM (v1.4.30 restore)"},
+            {"3f4807378e52d2bb020034636cc39927e88607bf", "OLD KazeSU patched LKM (v1.4.34+)"},
             {"874de00e1b73424d19bbdee201e519ed33d15991", "KernelSU patched LKM"},
             {"6fa6ca06f4297ea14a7f365bf2cbaf4b8375e631", "KernelSU Next patched LKM"},
     };
