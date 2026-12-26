@@ -53,9 +53,15 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.rebirthroot.databinding.ActivityMainBinding;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -148,6 +154,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean socketHolderRequestInFlight;
     private String handoffProgressText = "";
     private long lastHandoffDurationMs = -1;
+    private String lastLoadedLkmSummary = "";
     private boolean surveyRunning;
     private boolean hardeningBusy;
     private boolean autoHardening = true;
@@ -382,6 +389,7 @@ public class MainActivity extends AppCompatActivity {
         suCustomPackage = prefs.getString("su_custom_package", "");
         lkmOverride = prefs.getString("lkm_override", "auto");
         if (lkmOverrideIndex(lkmOverride) < 0) lkmOverride = "auto";
+        lastLoadedLkmSummary = prefs.getString("last_loaded_lkm", "");
         rootMethod = RootMethod.fromId(
                 prefs.getString("root_method", RootMethod.DEFAULT.id));
 
@@ -1861,10 +1869,15 @@ public class MainActivity extends AppCompatActivity {
             status = "Root required";
             detail = "Run Exploit first, then assign the root session to " + label + ".";
         } else if (assigned) {
+            String loadedSummary = describeLkmBuildId(engine.getLoadedLkmBuildId());
+            if (loadedSummary.startsWith("unknown") && !lastLoadedLkmSummary.isEmpty()) {
+                loadedSummary = lastLoadedLkmSummary;
+            }
             status = "Root assigned";
             detail = label + " is managing the active root session."
                     + (lastHandoffDurationMs >= 0
-                    ? " Last handoff: " + lastHandoffDurationMs + " ms." : "");
+                    ? " Last handoff: " + lastHandoffDurationMs + " ms." : "")
+                    + "\nLoaded LKM: " + loadedSummary;
         } else if (engine.isPwnStageAlive()) {
             // pwn_stage parks forever after PWN_SUCCESS, so the in-memory
             // listener has to be stopped by the process exiting on attach.
@@ -1958,6 +1971,130 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static final String[][] KNOWN_LKM_BUILD_IDS = {
+            {"f95f45e15bc3d6c6a403940b0fdadd2b11e812c4",
+                    "BakaSU/ReSukiSU patched LKM (faccessat unhooked, v1.4.39+)"},
+            {"3f1b23ed93753f27e9c08e6c59f3722f99309caa",
+                    "OLD BakaSU LKM (faccessat still hooked)"},
+            {"3f4807378e52d2bb020034636cc39927e88607bf", "KazeSU patched LKM"},
+            {"874de00e1b73424d19bbdee201e519ed33d15991", "KernelSU patched LKM"},
+            {"6fa6ca06f4297ea14a7f365bf2cbaf4b8375e631", "KernelSU Next patched LKM"},
+    };
+
+    private static String describeLkmBuildId(String buildId) {
+        String id = buildId == null ? "" : buildId.trim().toLowerCase(Locale.US);
+        if (id.isEmpty()) return "unknown LKM (build-id unavailable)";
+        for (String[] row : KNOWN_LKM_BUILD_IDS) {
+            if (row[0].equals(id)) {
+                return row[1] + " [" + id.substring(0, 12) + "]";
+            }
+        }
+        return "unknown LKM [" + (id.length() > 24 ? id.substring(0, 24) : id) + "]";
+    }
+
+    private byte[] assetNoteSection(String assetName) {
+        try (InputStream in = getAssets().open(assetName)) {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) all.write(buf, 0, n);
+            byte[] b = all.toByteArray();
+            if (b.length < 64 || b[0] != 0x7f || b[1] != 'E' || b[2] != 'L'
+                    || b[3] != 'F' || b[4] != 2) return null;
+            ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+            long shoff = bb.getLong(0x28);
+            int shentsize = bb.getShort(0x3a) & 0xffff;
+            int shnum = bb.getShort(0x3c) & 0xffff;
+            int shstrndx = bb.getShort(0x3e) & 0xffff;
+            if (shoff <= 0 || shentsize < 64 || shnum <= 0 || shstrndx >= shnum
+                    || shoff + (long) shentsize * shnum > b.length) return null;
+            int shstrHdr = (int) shoff + shstrndx * shentsize;
+            long shstrOff = bb.getLong(shstrHdr + 24);
+            long shstrSize = bb.getLong(shstrHdr + 32);
+            if (shstrOff < 0 || shstrSize <= 0
+                    || shstrOff + shstrSize > b.length) return null;
+            int strEnd = (int) (shstrOff + shstrSize);
+            for (int i = 0; i < shnum; i++) {
+                int hdr = (int) shoff + i * shentsize;
+                int nameOff = bb.getInt(hdr);
+                long namePos = shstrOff + (nameOff & 0xffffffffL);
+                if (namePos < 0 || namePos >= strEnd) continue;
+                int start = (int) namePos;
+                int p = start;
+                while (p < strEnd && b[p] != 0) p++;
+                String name = new String(b, start, p - start, StandardCharsets.UTF_8);
+                if (!".note.gnu.build-id".equals(name)) continue;
+                long off = bb.getLong(hdr + 24);
+                long size = bb.getLong(hdr + 32);
+                if (off < 0 || size <= 0 || size > 64 || off + size > b.length) return null;
+                byte[] note = new byte[(int) size];
+                System.arraycopy(b, (int) off, note, 0, (int) size);
+                return note;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String buildIdFromNote(byte[] note) {
+        if (note == null || note.length < 20) return "";
+        try {
+            ByteBuffer bb = ByteBuffer.wrap(note).order(ByteOrder.LITTLE_ENDIAN);
+            int namesz = bb.getInt(0);
+            int descsz = bb.getInt(4);
+            int off = 12 + ((namesz + 3) & ~3);
+            if (descsz <= 0 || off + descsz > note.length) {
+                off = note.length - 20;
+                descsz = 20;
+            }
+            StringBuilder hex = new StringBuilder(descsz * 2);
+            for (int i = 0; i < descsz; i++) {
+                hex.append(String.format(Locale.US, "%02x", note[off + i] & 0xff));
+            }
+            return hex.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String buildIdForAsset(String assetName) {
+        return buildIdFromNote(assetNoteSection(assetName));
+    }
+
+    private String noteHashForAsset(String assetName) {
+        byte[] note = assetNoteSection(assetName);
+        if (note == null) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(note);
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) hex.append(String.format(Locale.US, "%02x", b & 0xff));
+            return hex.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean lkmMatchesSelected(String expectedBuildId, String expectedNoteSha,
+                                              String actualBuildId, String actualNoteSha) {
+        if (expectedBuildId != null && !expectedBuildId.isEmpty()
+                && actualBuildId != null && !actualBuildId.isEmpty()) {
+            return expectedBuildId.equalsIgnoreCase(actualBuildId);
+        }
+        if (expectedNoteSha != null && !expectedNoteSha.isEmpty()
+                && actualNoteSha != null && !actualNoteSha.isEmpty()) {
+            return expectedNoteSha.equalsIgnoreCase(actualNoteSha);
+        }
+        return false;
+    }
+
+    private static String loadedLkmSummary(String buildId, String noteSha) {
+        String desc = describeLkmBuildId(buildId);
+        if (!desc.startsWith("unknown") || noteSha == null || noteSha.isEmpty()) return desc;
+        return desc + " note-sha256="
+                + (noteSha.length() > 16 ? noteSha.substring(0, 16) : noteSha);
     }
 
     private static String extractPrefixed(String text, String prefix) {
@@ -2400,8 +2537,13 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (engine.isKernelSuLoaded()) {
+            String summary = describeLkmBuildId(engine.getLoadedLkmBuildId());
+            if (summary.startsWith("unknown") && !lastLoadedLkmSummary.isEmpty()) {
+                summary = lastLoadedLkmSummary;
+            }
             Toast.makeText(this,
-                    "A KernelSU module is already loaded — Unroot & Reboot, then run Exploit and Assign root to load the selected .ko",
+                    "Module already loaded: " + summary
+                            + ". Unroot & Reboot, then run Exploit and Assign root to load the selected .ko",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -2457,10 +2599,15 @@ public class MainActivity extends AppCompatActivity {
             String suResult = "";
             String hardeningResult = "";
             boolean loaded = false;
+            boolean loadedLkmMatched = false;
+            String loadedLkmIdentity = "";
+            final String expectedBuildId = buildIdForAsset(patchedLkmAsset);
+            final String expectedNoteSha = noteHashForAsset(patchedLkmAsset);
             try {
                 appendHandoffLogLine(handoffStart, "handoff",
                         "selected manager=" + label + " kind=" + kind
-                                + " patched LKM=" + patchedLkmAsset);
+                                + " patched LKM=" + patchedLkmAsset
+                                + (expectedBuildId.isEmpty() ? "" : " build-id=" + expectedBuildId));
                 appendHandoffLogLine(handoffStart, "handoff", "staging assets");
                 stageAllAssetsToCache(kind);
                 tStage = SystemClock.elapsedRealtime();
@@ -2521,6 +2668,22 @@ public class MainActivity extends AppCompatActivity {
                             appendHandoffLogLine(handoffStart, "load",
                                     "selected .ko sha256 " + (ok ? "verified " : "MISMATCH ")
                                             + expectedHash + (ok ? "" : " actual=" + actualHash));
+                        }
+                        String actualBuildId = extractPrefixed(loadOut, "REBIRTH_SU_LOADED_BUILD_ID=");
+                        String actualNoteSha = extractPrefixed(loadOut, "REBIRTH_SU_LOADED_NOTE_SHA256=");
+                        if (!actualBuildId.isEmpty() || !actualNoteSha.isEmpty()) {
+                            boolean ok = lkmMatchesSelected(expectedBuildId, expectedNoteSha,
+                                    actualBuildId, actualNoteSha);
+                            loadedLkmMatched = ok;
+                            loadedLkmIdentity = loadedLkmSummary(actualBuildId, actualNoteSha);
+                            appendHandoffLogLine(handoffStart, "load",
+                                    "in-memory module " + (ok ? "verified: " : "MISMATCH: ")
+                                            + loadedLkmIdentity
+                                            + " (selected build-id=" + expectedBuildId + ")");
+                        } else if (loadOut.contains("REBIRTH_SU_ALREADY_LOADED")
+                                || loadOut.contains("REBIRTH_SU_PATCHED_RC=0")) {
+                            appendHandoffLogLine(handoffStart, "load",
+                                    "in-memory module note unavailable — cannot verify loaded build-id");
                         }
                     } catch (Throwable ignored) {
                     }
@@ -2584,6 +2747,22 @@ public class MainActivity extends AppCompatActivity {
                         loaded = true;
                     }
                 }
+                if (loaded && patchedLkm) {
+                    String finalProbeOut = executeRootScript(
+                            SuManagerSupport.buildLoadedLkmProbeScript(), 4_000);
+                    String finalBuildId = extractPrefixed(finalProbeOut, "REBIRTH_SU_LOADED_BUILD_ID=");
+                    String finalNoteSha = extractPrefixed(finalProbeOut, "REBIRTH_SU_LOADED_NOTE_SHA256=");
+                    if (!finalBuildId.isEmpty() || !finalNoteSha.isEmpty()) {
+                        boolean ok = lkmMatchesSelected(expectedBuildId, expectedNoteSha,
+                                finalBuildId, finalNoteSha);
+                        loadedLkmMatched = ok;
+                        loadedLkmIdentity = loadedLkmSummary(finalBuildId, finalNoteSha);
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "in-memory module after late-load: "
+                                        + (ok ? "verified " : "MISMATCH ")
+                                        + loadedLkmIdentity + " (selected " + patchedLkmAsset + ")");
+                    }
+                }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
                 if (loaded && doHardening) {
                     // Apply selected hide mode after late-load setup completed.
@@ -2631,6 +2810,8 @@ public class MainActivity extends AppCompatActivity {
                     || hardeningOut.contains("HARDEN_DONE");
             final boolean shellOk = (su != null && su.contains("uid=0")) || hardened;
             final boolean hardeningSkipped = nowLoaded && !doHardening;
+            final boolean lkmVerified = loadedLkmMatched;
+            final String finalLkmIdentity = loadedLkmIdentity;
             setHandoffProgressAt("Finalizing handoff…", handoffStart);
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
@@ -2651,6 +2832,12 @@ public class MainActivity extends AppCompatActivity {
             main.post(() -> {
                 handoffInProgress = false;
                 if (nowLoaded) lastHandoffDurationMs = finalDuration;
+                if (nowLoaded && !finalLkmIdentity.isEmpty()) {
+                    lastLoadedLkmSummary = finalLkmIdentity;
+                    if (prefs != null) {
+                        prefs.edit().putString("last_loaded_lkm", finalLkmIdentity).apply();
+                    }
+                }
                 if (b != null && !finalLog.isEmpty()) {
                     b.handoffLiveLog.setText(finalLog);
                     b.handoffLiveLog.setVisibility(View.VISIBLE);
@@ -2673,6 +2860,9 @@ public class MainActivity extends AppCompatActivity {
                     toast = "Handoff failed: libksud.so not found";
                 } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
+                } else if (patchedLkm && !finalLkmIdentity.isEmpty() && !lkmVerified) {
+                    toast = "LKM MISMATCH — loaded: " + finalLkmIdentity
+                            + "; selected: " + patchedLkmAsset;
                 } else if (hardeningSkipped) {
                     toast = "Root assigned to " + label + " (hardening skipped)";
                 } else if (hardened) {

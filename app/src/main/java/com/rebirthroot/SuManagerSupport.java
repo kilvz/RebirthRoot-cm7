@@ -341,14 +341,32 @@ final class SuManagerSupport {
      * socket/SELinux access right after the module switches SELinux back to
      * enforcing; the app only needs the loader output to know it succeeded.
      */
+    static String loadedLkmProbeSetup() {
+        StringBuilder s = new StringBuilder();
+        s.append("NOTE=/sys/module/kernelsu/notes/.note.gnu.build-id\n");
+        s.append("emit_loaded_lkm() {\n");
+        s.append("  if [ -r \"$NOTE\" ]; then\n");
+        s.append("    echo REBIRTH_SU_LOADED_NOTE_SHA256=$(sha256sum \"$NOTE\" 2>/dev/null | cut -d' ' -f1)\n");
+        s.append("    echo REBIRTH_SU_LOADED_BUILD_ID=$(tail -c 20 \"$NOTE\" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n')\n");
+        s.append("  fi\n");
+        s.append("}\n");
+        return s.toString();
+    }
+
+    static String buildLoadedLkmProbeScript() {
+        return loadedLkmProbeSetup() + "emit_loaded_lkm\n";
+    }
+
     static String buildModuleLoadScript(String lkmAsset) {
         String asset = lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset;
         StringBuilder s = new StringBuilder();
         s.append("D=/data/local/tmp/rebirthroot\n");
         s.append("H=\"$D/rebirth_su\"\n");
         s.append("PATCHED=\"$D/").append(asset).append("\"\n");
+        s.append(loadedLkmProbeSetup());
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
         s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
+        s.append("  emit_loaded_lkm\n");
         s.append("  echo REBIRTH_SU_END\n");
         s.append("  exit 0\n");
         s.append("fi\n");
@@ -361,6 +379,7 @@ final class SuManagerSupport {
         s.append("RC=0\n");
         s.append("\"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
         s.append("echo REBIRTH_SU_PATCHED_RC=$RC\n");
+        s.append("emit_loaded_lkm\n");
         s.append("echo REBIRTH_SU_LOADED_VERSION=$(cat /sys/module/kernelsu/version 2>/dev/null)\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();

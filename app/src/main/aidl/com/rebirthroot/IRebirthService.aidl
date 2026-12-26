@@ -19,4 +19,5 @@ interface IRebirthService {
     float getLoad1() = 15;
     String runShellCommand(String command) = 16;
     int getPwnPid() = 17;
+    String getLoadedLkmBuildId() = 18;
 }

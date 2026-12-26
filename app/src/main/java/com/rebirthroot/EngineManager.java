@@ -84,6 +84,7 @@ public final class EngineManager {
     private volatile boolean diagnosticsRunning;
     private volatile boolean prepareRunning;
     private volatile boolean ksuLoaded;
+    private volatile String loadedLkmBuildId = "";
     private volatile boolean socketHolderActive;
 
     private volatile boolean rootAchieved;
@@ -428,7 +429,13 @@ public final class EngineManager {
                 final String newLog = current.getLog();
                 final boolean nowRunning = current.isRunning();
                 final int nowExit = current.getExitCode();
-                final boolean nowKsu = current.isKernelSuLoaded();
+                String buildIdProbe = "";
+                try {
+                    buildIdProbe = current.getLoadedLkmBuildId();
+                } catch (Throwable ignored) {
+                }
+                final String newBuildId = buildIdProbe == null ? "" : buildIdProbe;
+                final boolean nowKsu = current.isKernelSuLoaded() || !newBuildId.isEmpty();
                 final String newIdentity = identity.isEmpty() ? current.getIdentity() : identity;
                 final String holderMarker = current.readMarker(SOCKET_HOLDER_ACTIVE_PATH);
                 final boolean nowHolderActive = holderMarker != null
@@ -436,6 +443,7 @@ public final class EngineManager {
                 main.post(() -> {
                     boolean changed = nowRunning != running || nowExit != exitCode
                             || nowKsu != ksuLoaded
+                            || !newBuildId.equals(loadedLkmBuildId)
                             || nowHolderActive != socketHolderActive;
                     if (!newLog.equals(logText)) {
                         logText = newLog;
@@ -449,6 +457,7 @@ public final class EngineManager {
                     running = nowRunning;
                     exitCode = nowExit;
                     ksuLoaded = nowKsu;
+                    loadedLkmBuildId = newBuildId;
                     socketHolderActive = nowHolderActive;
                     if (changed) notifyUi();
                     pollInFlight.set(false);
@@ -684,6 +693,8 @@ public final class EngineManager {
     }
 
     public boolean isKernelSuLoaded() { return ksuLoaded; }
+
+    public String getLoadedLkmBuildId() { return loadedLkmBuildId; }
 
     public void installSocketHolderBlocking() {
         final IRebirthService current = service;
