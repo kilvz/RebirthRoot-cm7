@@ -88,8 +88,36 @@ public class RebirthUserService extends IRebirthService.Stub {
 
     @Override
     public boolean isKernelSuLoaded() {
-        return new File("/sys/module/kernelsu").exists()
+        return !getLoadedLkmBuildId().isEmpty()
+                || new File("/sys/module/kernelsu").exists()
                 || readText("/proc/modules", 262144).contains("kernelsu ");
+    }
+
+    @Override
+    public String getLoadedLkmBuildId() {
+        try (FileInputStream in = new FileInputStream(
+                "/sys/module/kernelsu/notes/.note.gnu.build-id")) {
+            byte[] note = new byte[64];
+            int n = in.read(note);
+            if (n < 20) return "";
+            int namesz = (note[0] & 0xff) | ((note[1] & 0xff) << 8)
+                    | ((note[2] & 0xff) << 16) | ((note[3] & 0xff) << 24);
+            int descsz = (note[4] & 0xff) | ((note[5] & 0xff) << 8)
+                    | ((note[6] & 0xff) << 16) | ((note[7] & 0xff) << 24);
+            int descOff = 12 + ((namesz + 3) & ~3);
+            if (descsz <= 0 || descOff + descsz > n) {
+                descOff = n - 20;
+                descsz = 20;
+            }
+            StringBuilder hex = new StringBuilder(descsz * 2);
+            for (int i = 0; i < descsz; i++) {
+                hex.append(String.format(java.util.Locale.US, "%02x",
+                        note[descOff + i] & 0xff));
+            }
+            return hex.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     @Override
@@ -124,11 +152,21 @@ public class RebirthUserService extends IRebirthService.Stub {
     }
 
     @Override
+    public int getPwnPid() {
+        String marker = readText("/data/local/tmp/rebirthroot/pwn_stage.pid", 64).trim();
+        try {
+            return Integer.parseInt(marker);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    @Override
     public String runSuCommand(String command) {
         if (command == null || command.isEmpty()) return "SU_EMPTY";
         StringBuilder out = new StringBuilder();
         try {
-            Process p = new ProcessBuilder("/system/bin/su", "-c", command)
+            Process p = new ProcessBuilder("/system/bin/su", "-M", "-c", command)
                     .redirectErrorStream(true).start();
             if (!p.waitFor(20, TimeUnit.SECONDS)) {
                 p.destroyForcibly();

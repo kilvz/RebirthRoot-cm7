@@ -659,6 +659,48 @@
                                     android:textSize="13sp" />
                             </LinearLayout>
 
+                            <TextView
+                                style="@style/FieldLabel"
+                                android:layout_marginTop="14dp"
+                                android:text="Patched LKM" />
+
+                            <FrameLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="6dp">
+
+                                <Spinner
+                                    android:id="@+id/spinnerLkm"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="match_parent"
+                                    android:background="@drawable/bg_input"
+                                    android:dropDownVerticalOffset="4dp"
+                                    android:paddingStart="14dp"
+                                    android:paddingEnd="38dp"
+                                    android:popupBackground="@drawable/bg_popup"
+                                    android:spinnerMode="dropdown" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="end|center_vertical"
+                                    android:layout_marginEnd="14dp"
+                                    android:clickable="false"
+                                    android:focusable="false"
+                                    android:importantForAccessibility="no"
+                                    android:text="▾"
+                                    android:textColor="@color/text_secondary"
+                                    android:textSize="16sp" />
+                            </FrameLayout>
+
+                            <TextView
+                                android:id="@+id/lkmHint"
+                                style="@style/CardBody"
+                                android:layout_marginTop="4dp"
+                                android:text="Auto uses the detected manager. Override if the manager package/name is spoofed."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
+
                             <com.google.android.material.card.MaterialCardView
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -698,6 +740,52 @@
                                         android:text="Run Exploit first, then assign the root session to the selected SU manager."
                                         android:textColor="@color/text_muted"
                                         android:textSize="12sp" />
+
+                                    <com.google.android.material.checkbox.MaterialCheckBox
+                                        android:id="@+id/switchAutoHardening"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:checked="true"
+                                        android:text="Apply hardening when assigning root"
+                                        android:textColor="@color/text_primary"
+                                        android:textSize="12sp" />
+
+                                    <RadioGroup
+                                        android:id="@+id/handoffHardenMethodGroup"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:orientation="vertical">
+
+                                        <com.google.android.material.radiobutton.MaterialRadioButton
+                                            android:id="@+id/radioHardenSusfs"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:checked="true"
+                                            android:text="SUSFS (patched KazeSU LKM)"
+                                            android:textColor="@color/text_primary"
+                                            android:textSize="12sp" />
+
+                                        <com.google.android.material.radiobutton.MaterialRadioButton
+                                            android:id="@+id/radioHardenManual"
+                                            android:layout_width="match_parent"
+                                            android:layout_height="wrap_content"
+                                            android:text="Manual (SELinux label)"
+                                            android:textColor="@color/text_primary"
+                                            android:textSize="12sp" />
+                                    </RadioGroup>
+
+                                    <TextView
+                                        android:id="@+id/handoffLiveLog"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:fontFamily="monospace"
+                                        android:lineSpacingExtra="1dp"
+                                        android:textColor="@color/text_secondary"
+                                        android:textSize="10sp"
+                                        android:visibility="gone" />
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btnHandoffRoot"
@@ -744,7 +832,7 @@
                             android:id="@+id/hardeningStatus"
                             style="@style/CardBody"
                             android:layout_marginTop="8dp"
-                            android:text="Apply KazeSU stealth, hide /data/system/kazezygisk by SELinux label and restore enforcing."
+                            android:text="Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restore enforcing."
                             android:textColor="@color/text_primary" />
 
                         <com.google.android.material.button.MaterialButton
@@ -754,10 +842,24 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
                             android:minHeight="46dp"
-                            android:text="Apply stealth fixes"
+                            android:text="Use SUSFS (patched KazeSU LKM)"
                             android:textAllCaps="false"
                             android:textColor="@color/text_primary"
-                            android:textSize="14sp"
+                            android:textSize="13sp"
+                            app:cornerRadius="14dp"
+                            app:strokeColor="@color/stroke" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHardenManual"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:minHeight="46dp"
+                            android:text="Patch manually (SELinux label)"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
                             app:cornerRadius="14dp"
                             app:strokeColor="@color/stroke" />
 
@@ -797,6 +899,65 @@
                                 app:cornerRadius="14dp"
                                 app:strokeColor="@color/stroke" />
                         </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <!-- Root-session socket holder -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/socketHolderCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:visibility="gone"
+                    app:cardBackgroundColor="@color/surface"
+                    app:cardCornerRadius="16dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/stroke"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            style="@style/CardEyebrow"
+                            android:text="Keep root alive" />
+
+                        <TextView
+                            android:id="@+id/socketHolderStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="Trigger sockets are not held"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/socketHolderDetail"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="Stopping Shizuku or turning off USB debugging while root is active can panic the phone. Move the trigger sockets first if you need to do that."
+                            android:textColor="@color/text_muted"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSocketHolder"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:minHeight="44dp"
+                            android:text="Move the open trigger sockets to a root-owned holder"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            app:cornerRadius="14dp"
+                            app:strokeColor="@color/stroke" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

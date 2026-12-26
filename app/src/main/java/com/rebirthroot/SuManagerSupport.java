@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 final class SuManagerSupport {
 
@@ -77,6 +78,31 @@ final class SuManagerSupport {
             } catch (Throwable ignored) {
             }
         }
+        // Fallback for spoofed/renamed manager packages: match by app label.
+        try {
+            for (android.content.pm.ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                String pkg = ai.packageName;
+                if (pkg == null || pkg.equals(context.getPackageName())) continue;
+                String label = appLabel(context, pkg).toLowerCase(Locale.US);
+                if ("auto".equals(id)) {
+                    if (label.contains("kazesu") || label.contains("bakasu")
+                            || label.contains("resukisu") || label.contains("sukisu")
+                            || label.contains("kernelsu") || label.contains("ksu next")) {
+                        return pkg;
+                    }
+                } else if ("bakasu".equals(id)
+                        && (label.contains("bakasu") || label.contains("resukisu")
+                        || label.contains("sukisu"))) {
+                    return pkg;
+                } else if ("kernelsu".equals(id)
+                        && label.contains("kernelsu") && !label.contains("next")) {
+                    return pkg;
+                } else if ("kazesu".equals(id) && label.contains("kazesu")) {
+                    return pkg;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         return null;
     }
 
@@ -88,6 +114,80 @@ final class SuManagerSupport {
         if ("com.kazesu.manager".equals(pkg)) return "KazeSU";
         if ("com.kazesu.manager.pr".equals(pkg)) return "KazeSU PR";
         return pkg;
+    }
+
+    enum ManagerKind {
+        KAZESU, KERNELSU, NEXT, BAKASU, UNKNOWN
+    }
+
+    static ManagerKind managerKind(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return ManagerKind.UNKNOWN;
+        if (pkg.startsWith("com.kazesu.manager")) return ManagerKind.KAZESU;
+        if ("me.weishu.kernelsu".equals(pkg)) return ManagerKind.KERNELSU;
+        if ("com.rifsxd.ksunext".equals(pkg)) return ManagerKind.NEXT;
+        if ("com.resukisu.resukisu".equals(pkg) || "org.bakasu.bakasu".equals(pkg)) {
+            return ManagerKind.BAKASU;
+        }
+        return ManagerKind.UNKNOWN;
+    }
+
+    /** Detect known managers even when the package name has been spoofed/renamed. */
+    static ManagerKind managerKind(Context context, String pkg) {
+        ManagerKind kind = managerKind(pkg);
+        if (kind != ManagerKind.UNKNOWN || context == null || pkg == null) return kind;
+        String label = appLabel(context, pkg).toLowerCase(Locale.US);
+        if (label.contains("kernelsu-next") || label.contains("kernelsu next")
+                || label.contains("ksunext") || label.contains("ksu next")) {
+            return ManagerKind.NEXT;
+        }
+        if (label.contains("kazesu")) return ManagerKind.KAZESU;
+        if (label.contains("bakasu") || label.contains("resukisu") || label.contains("sukisu")) {
+            return ManagerKind.BAKASU;
+        }
+        if (label.contains("kernelsu")) return ManagerKind.KERNELSU;
+        // Last resort: inspect the manager's libksud.so for embedded version strings.
+        try {
+            android.content.pm.ApplicationInfo ai =
+                    context.getPackageManager().getApplicationInfo(pkg, 0);
+            if (ai.nativeLibraryDir != null) {
+                java.io.File lib = new java.io.File(ai.nativeLibraryDir, "libksud.so");
+                if (lib.isFile()) {
+                    byte[] head = new byte[4 * 1024 * 1024];
+                    int total = 0;
+                    try (InputStream in = new java.io.FileInputStream(lib)) {
+                        int n;
+                        while (total < head.length
+                                && (n = in.read(head, total, head.length - total)) > 0) {
+                            total += n;
+                        }
+                    }
+                    String text = new String(head, 0, total, StandardCharsets.ISO_8859_1);
+                    if (text.contains("KernelSU-Next") || text.contains("com.rifsxd.ksunext")) {
+                        return ManagerKind.NEXT;
+                    }
+                    if (text.contains("KazeSU") || text.contains("com.kazesu.manager")) {
+                        return ManagerKind.KAZESU;
+                    }
+                    if (text.contains("BakaSU") || text.contains("ReSukiSU")
+                            || text.contains("com.resukisu.resukisu")) {
+                        return ManagerKind.BAKASU;
+                    }
+                    if (text.contains("KernelSU") || text.contains("me.weishu.kernelsu")) {
+                        return ManagerKind.KERNELSU;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return ManagerKind.UNKNOWN;
+    }
+
+    static boolean supportsAvcSpoof(ManagerKind kind) {
+        return kind == ManagerKind.KAZESU || kind == ManagerKind.NEXT;
+    }
+
+    static boolean knownLateLoadManager(ManagerKind kind) {
+        return kind != ManagerKind.UNKNOWN;
     }
 
     static String appLabel(Context context, String pkg) {
@@ -102,42 +202,221 @@ final class SuManagerSupport {
         return pkg;
     }
 
-    static String buildLoadScript(String selectedPackage) {
+    static String shellQuote(String value) {
+        if (value == null) return "''";
+        return "'" + value.replace("'", "'\\''") + "'";
+    }
+
+    static String resolveKsudPath(Context context, String pkg) {
+        if (context == null || pkg == null || pkg.isEmpty()) return null;
+        try {
+            android.content.pm.ApplicationInfo ai =
+                    context.getPackageManager().getApplicationInfo(pkg, 0);
+            if (ai.nativeLibraryDir != null) {
+                java.io.File lib = new java.io.File(ai.nativeLibraryDir, "libksud.so");
+                if (lib.isFile()) return lib.getAbsolutePath();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static void appendLibksudLookup(StringBuilder s, String var, String selectedPackage,
+                                    String ksudPath) {
+        if (ksudPath != null && !ksudPath.isEmpty()) {
+            s.append(var).append('=').append(shellQuote(ksudPath)).append('\n');
+        } else {
+            s.append(var).append("=$(find /data/app -path '*/").append(selectedPackage)
+                    .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+        }
+    }
+
+    static String ksudPrelude(String ksudPath) {
         StringBuilder s = new StringBuilder();
-        s.append("H=").append(EngineManager.SU_HELPER_PATH).append('\n');
-        s.append("chmod 755 \"$H\" 2>/dev/null\n");
-        s.append("LIB=$(find /data/app -path '*/").append(selectedPackage)
-                .append("*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
-        s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; else\n");
-        s.append("  echo REBIRTH_SU_LIB=$LIB\n");
-        s.append("  AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
-        s.append("  KVER=$(uname -r | cut -d. -f1-2)\n");
-        s.append("  HELP=$(\"$LIB\" late-load --help 2>&1)\n");
-        s.append("  ALLOW=\"\"\n");
-        s.append("  echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
-        s.append("  echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
-        // A module already loaded before handoff (for example by another root
-        // tool or a previous session) must not be late-loaded again: a second
-        // load corrupts the live module and leaves the system unstable.  Only
-        // touch .feature_config when we actually load the module ourselves.
-        s.append("  if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
-        s.append("    echo REBIRTH_SU_ALREADY_LOADED\n");
-        s.append("  else\n");
-        s.append("    \"$H\" feature-set 0 1\n");
-        s.append("    if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
-        s.append("      \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name '' >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("    else\n");
-        s.append("      \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" >/data/local/tmp/rebirthroot/su-load.log 2>&1\n");
-        s.append("    fi\n");
-        s.append("    echo REBIRTH_SU_LATE_RC=$?\n");
-        s.append("  fi\n");
-        s.append("  i=0\n");
-        s.append("  while [ $i -lt 100 ]; do\n");
-        s.append("    if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; break; fi\n");
-        s.append("    sleep 0.2\n");
-        s.append("    i=$((i+1))\n");
-        s.append("  done\n");
+        if (ksudPath != null && !ksudPath.isEmpty()) {
+            s.append("KSUD=").append(shellQuote(ksudPath)).append('\n');
+        } else {
+            s.append("KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n");
+            s.append("[ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n");
+            s.append("[ -z \"$KSUD\" ] && [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n");
+        }
+        return s.toString();
+    }
+
+    /**
+     * Stage 1 of handoff: copy the pre-extracted helper/LKMs from the app cache
+     * with the live root shell, write allowlist+feature config, and load the
+     * bundled patched kernelsu.ko when no module is loaded yet.
+     */
+    static String buildPreloadKernelsuScript(String selectedPackage, int appUid,
+                                             String cacheDir, String ksudPath,
+                                             boolean loadPatchedKernel, boolean includeSusfsGuard,
+                                             String lkmAsset, boolean cleanupKazeZygisk,
+                                             boolean avcSpoof, boolean knownManager) {
+        StringBuilder s = new StringBuilder();
+        s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
+        s.append("D=/data/local/tmp/rebirthroot\n");
+        s.append("mkdir -p \"$D\" 2>/dev/null\n");
+        s.append("MISS=0\n");
+        s.append("H=\"$D/rebirth_su\"\n");
+        s.append("if [ -s \"$CACHE/rebirth_su\" ]; then\n");
+        s.append("  cp \"$CACHE/rebirth_su\" \"$H\" 2>/dev/null || MISS=1\n");
+        s.append("  chmod 755 \"$H\" 2>/dev/null\n");
+        s.append("else MISS=1; fi\n");
+        s.append("[ -x \"$H\" ] || MISS=1\n");
+        if (loadPatchedKernel) {
+            s.append("for f in ").append(lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset);
+            if (includeSusfsGuard) s.append(" android14-6.1_susfs_guard_lkm.ko");
+            s.append("; do\n");
+            s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
+            s.append("  rm -f \"$T\" 2>/dev/null\n");
+            s.append("  if [ -s \"$C\" ]; then\n");
+            s.append("    cp \"$C\" \"$T\" 2>/dev/null || MISS=1\n");
+            s.append("    chmod 644 \"$T\" 2>/dev/null\n");
+            s.append("  else MISS=1; fi\n");
+            s.append("  [ -s \"$T\" ] || MISS=1\n");
+            s.append("done\n");
+        }
+        s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
+        s.append("rm -f /data/local/tmp/rebirthroot/late-load-done \"$CACHE/rebirth_late/late-load-done\" 2>/dev/null\n");
+        s.append("mkdir -p /data/adb/boot-completed.d 2>/dev/null\n");
+        // Touch both the legacy tmp marker and one inside a world-writable
+        // app-cache subdir, so the app can poll for completion directly without
+        // another root shell (SELinux is enforcing by the time late-load ends).
+        // Wait for the late-load process itself to finish (manager restart) and
+        // give KazeZygisk's detached zygote/system_server attach tracers time to
+        // finish before hardening reloads the SUSFS guard LKM / labels the work
+        // dir; otherwise hardening races the live attach and can kill system_server.
+        s.append("printf '%s\\n' '#!/system/bin/sh' ")
+                .append("'LOADER_PID=$PPID' ")
+                .append("'i=0' ")
+                .append("'while [ $i -lt 50 ]; do' ")
+                .append("'  kill -0 \"$LOADER_PID\" 2>/dev/null || break' ")
+                .append("'  sleep 0.1' ")
+                .append("'  i=$((i+1))' ")
+                .append("'done' ")
+                .append("'sleep 3' ")
+                .append("'touch /data/local/tmp/rebirthroot/late-load-done' ")
+                .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
+                .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        if (cleanupKazeZygisk) {
+            s.append("if ! ps -A 2>/dev/null | grep -qi kazezygisk; then\n");
+            s.append("  rm -rf /data/system/kazezygisk /data/adb/ksu/kazezygisk /data/adb/modules/kazezygisk_hide 2>/dev/null\n");
+            s.append("  rm -f /data/adb/ksu/.kazezygisk 2>/dev/null\n");
+            s.append("fi\n");
+        }
+        // Write allowlist + feature config once before loading the module so the
+        // kernel's init-time loader sees RebirthRoot allowed and the common
+        // features enabled; avc_spoof is only written for managers that have it.
+        s.append("[ -x \"$H\" ] && \"$H\" prepare ").append(appUid).append(' ')
+                .append(avcSpoof ? "1" : "0").append(" >/dev/null 2>&1\n");
+        appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
+        s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
+        s.append("echo REBIRTH_SU_LIB=$LIB\n");
+        // Make sure the sucompat target exists even on a fresh /data/adb, so
+        // the app can fall back to /system/bin/su if the fast loader fails.
+        s.append("if [ ! -x /data/adb/ksud ] && [ -x \"$LIB\" ]; then\n");
+        s.append("  mkdir -p /data/adb 2>/dev/null\n");
+        s.append("  cp \"$LIB\" /data/adb/ksud 2>/dev/null && chmod 755 /data/adb/ksud 2>/dev/null\n");
         s.append("fi\n");
+        s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
+        s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
+        s.append("PKG=").append(selectedPackage).append('\n');
+        if (knownManager) {
+            s.append("ALLOW=\"--allow-shell\"\n");
+        } else {
+            s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+            s.append("ALLOW=\"\"\n");
+            s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+        }
+        s.append("echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
+        s.append("echo REBIRTH_SU_END\n");
+        return s.toString();
+    }
+
+    /**
+     * Load the patched kernelsu.ko with the fast helper. Kept as its own
+     * short-lived shell script because the root payload shell may lose its
+     * socket/SELinux access right after the module switches SELinux back to
+     * enforcing; the app only needs the loader output to know it succeeded.
+     */
+    static String loadedLkmProbeSetup() {
+        StringBuilder s = new StringBuilder();
+        s.append("NOTE=/sys/module/kernelsu/notes/.note.gnu.build-id\n");
+        s.append("emit_loaded_lkm() {\n");
+        s.append("  if [ -r \"$NOTE\" ]; then\n");
+        s.append("    echo REBIRTH_SU_LOADED_NOTE_SHA256=$(sha256sum \"$NOTE\" 2>/dev/null | cut -d' ' -f1)\n");
+        s.append("    echo REBIRTH_SU_LOADED_BUILD_ID=$(tail -c 20 \"$NOTE\" 2>/dev/null | od -An -v -tx1 | tr -d ' \\n')\n");
+        s.append("  fi\n");
+        s.append("}\n");
+        return s.toString();
+    }
+
+    static String buildLoadedLkmProbeScript() {
+        return loadedLkmProbeSetup() + "emit_loaded_lkm\n";
+    }
+
+    static String buildModuleLoadScript(String lkmAsset) {
+        String asset = lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset;
+        StringBuilder s = new StringBuilder();
+        s.append("D=/data/local/tmp/rebirthroot\n");
+        s.append("H=\"$D/rebirth_su\"\n");
+        s.append("PATCHED=\"$D/").append(asset).append("\"\n");
+        s.append(loadedLkmProbeSetup());
+        s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then\n");
+        s.append("  echo REBIRTH_SU_ALREADY_LOADED\n");
+        s.append("  emit_loaded_lkm\n");
+        s.append("  echo REBIRTH_SU_END\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        s.append("if [ ! -x \"$H\" ] || [ ! -s \"$PATCHED\" ]; then\n");
+        s.append("  echo REBIRTH_SU_STAGE_MISSING\n");
+        s.append("  echo REBIRTH_SU_END\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        s.append("echo REBIRTH_SU_LKM_SHA256=$(sha256sum \"$PATCHED\" 2>/dev/null | cut -d' ' -f1)\n");
+        s.append("RC=0\n");
+        s.append("\"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
+        s.append("echo REBIRTH_SU_PATCHED_RC=$RC\n");
+        s.append("emit_loaded_lkm\n");
+        s.append("echo REBIRTH_SU_LOADED_VERSION=$(cat /sys/module/kernelsu/version 2>/dev/null)\n");
+        s.append("echo REBIRTH_SU_END\n");
+        return s.toString();
+    }
+
+    /**
+     * Stage 2 of handoff: always invoke KazeSU late-load (it skips the kernel
+     * module load if stage 1 already loaded one, then performs userspace setup
+     * and restarts the manager). Pass the real manager package so the final
+     * `am start -n <pkg>/...` works.
+     */
+    static String buildLateLoadScript(String selectedPackage, String ksudPath,
+                                      boolean knownManager) {
+        StringBuilder s = new StringBuilder();
+        appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
+        s.append("if [ -z \"$LIB\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
+        s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
+        s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
+        s.append("PKG=").append(selectedPackage).append('\n');
+        s.append("RC=0\n");
+        if (knownManager) {
+            // Let the manager's late-load restart/open its own app, but do not
+            // block on its UI process; the app polls the cache marker itself.
+            s.append("ALLOW=\"--allow-shell\"\n");
+            s.append("\"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+        } else {
+            s.append("HELP=$(\"$LIB\" late-load --help 2>&1)\n");
+            s.append("ALLOW=\"\"\n");
+            s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
+            s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+            s.append("else\n");
+            s.append("  \"$LIB\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" 2>&1 || RC=$?\n");
+            s.append("fi\n");
+        }
+        s.append("echo REBIRTH_SU_LATE_RC=$RC\n");
+        s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
     }
@@ -149,8 +428,14 @@ final class SuManagerSupport {
      * enforcing, so the sequence can still report module readiness.
      */
     static String runRootScript(String script, int timeoutMs) {
+        return runRootScriptStreaming(script, timeoutMs, null);
+    }
+
+    static String runRootScriptStreaming(String script, int timeoutMs,
+                                         java.util.function.Consumer<String> lineSink) {
         Socket socket = new Socket();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
+        StringBuilder line = new StringBuilder();
         try {
             socket.connect(new InetSocketAddress("127.0.0.1", EngineManager.ROOT_SHELL_PORT), 1500);
             socket.setSoTimeout(400);
@@ -161,13 +446,36 @@ final class SuManagerSupport {
 
             long deadline = System.currentTimeMillis() + timeoutMs;
             byte[] buffer = new byte[4096];
-            while (System.currentTimeMillis() < deadline) {
+            boolean sentinel = false;
+            while (System.currentTimeMillis() < deadline && !sentinel) {
                 try {
                     int count = in.read(buffer);
                     if (count < 0) break;
                     output.write(buffer, 0, count);
-                    if (output.toString(StandardCharsets.UTF_8).contains("__REBIRTH_SU_END__")) break;
+                    String chunk = new String(buffer, 0, count, StandardCharsets.UTF_8);
+                    for (int i = 0; i < chunk.length(); i++) {
+                        char c = chunk.charAt(i);
+                        if (c == '\n') {
+                            String ln = line.toString().replace("\r", "");
+                            line.setLength(0);
+                            if (ln.equals("__REBIRTH_SU_END__")) {
+                                sentinel = true;
+                                break;
+                            }
+                            if (lineSink != null && !ln.isEmpty()) {
+                                try { lineSink.accept(ln); } catch (Throwable ignored) {}
+                            }
+                        } else if (c != '\r') {
+                            line.append(c);
+                        }
+                    }
                 } catch (SocketTimeoutException ignored) {
+                }
+            }
+            if (!line.isEmpty() && lineSink != null) {
+                String ln = line.toString();
+                if (!ln.equals("__REBIRTH_SU_END__")) {
+                    try { lineSink.accept(ln); } catch (Throwable ignored) {}
                 }
             }
         } catch (Throwable t) {
@@ -178,6 +486,32 @@ final class SuManagerSupport {
         }
         return output.toString();
     }
+
+    /** Check whether KernelSU's su compatibility path grants root directly. */
+    static boolean probeSuRoot() {
+        Process p = null;
+        try {
+            p = new ProcessBuilder("/system/bin/su", "-M", "-c", "id")
+                    .redirectErrorStream(true).start();
+            if (!p.waitFor(1800, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            java.io.InputStream in = p.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8").contains("uid=0");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     /** Return true only if a fresh root-shell connection answers with uid=0. */
     static boolean probeRootShell() {
         Socket socket = new Socket();
