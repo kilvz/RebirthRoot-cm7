@@ -38,8 +38,6 @@ public final class EngineManager {
     public static final String PAYLOAD_PATH = "/data/local/tmp/rebirthroot/root_payload";
     public static final String MARKER_PATH = "/data/local/tmp/ROOTED_FLAG";
     public static final String SU_HELPER_PATH = "/data/local/tmp/rebirthroot/rebirth_su";
-    public static final String SOCKET_HOLDER_PATH = "/data/local/tmp/rebirthroot/socket_holder";
-    public static final String SOCKET_HOLDER_ACTIVE_PATH = "/data/local/tmp/rebirthroot/socket_holder.active";
     public static final String SUSFS_LKM_ASSET = "android14-6.1_susfs_guard_lkm.ko";
     public static final String SUSFS_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_susfs_guard_lkm.ko";
@@ -49,12 +47,6 @@ public final class EngineManager {
     public static final String BAKASU_LKM_ASSET = "android14-6.1_kernelsu_bakasu.ko";
     public static final String BAKASU_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_bakasu.ko";
-    public static final String OFFICIAL_KSU_LKM_ASSET = "android14-6.1_kernelsu_ksu.ko";
-    public static final String OFFICIAL_KSU_LKM_PATH =
-            "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_ksu.ko";
-    public static final String NEXT_LKM_ASSET = "android14-6.1_kernelsu_next.ko";
-    public static final String NEXT_LKM_PATH =
-            "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_next.ko";
     public static final int ROOT_SHELL_PORT = 14444;
     public static final int SHIZUKU_REQUEST_CODE = 4107;
 
@@ -84,8 +76,6 @@ public final class EngineManager {
     private volatile boolean diagnosticsRunning;
     private volatile boolean prepareRunning;
     private volatile boolean ksuLoaded;
-    private volatile String loadedLkmBuildId = "";
-    private volatile boolean socketHolderActive;
 
     private volatile boolean rootAchieved;
     private volatile boolean failed;
@@ -297,7 +287,6 @@ public final class EngineManager {
         phaseLine = "Waiting for engine service";
         lastError = null;
         starting = false;
-        socketHolderActive = false;
 
         if (service == null) {
             startRequested = true;
@@ -336,7 +325,6 @@ public final class EngineManager {
         stage2Started = false;
         attempt = -1;
         phaseLine = "Installing engine";
-        socketHolderActive = false;
         notifyUi();
 
         io.execute(() -> {
@@ -354,7 +342,6 @@ public final class EngineManager {
                             EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
-                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     actuallyStarted = current.startExploit(
                             EXPLOIT_PATH, PAYLOAD_PATH, pendingPasses, methodId);
                     if (!actuallyStarted) error = "Engine refused to start";
@@ -429,22 +416,11 @@ public final class EngineManager {
                 final String newLog = current.getLog();
                 final boolean nowRunning = current.isRunning();
                 final int nowExit = current.getExitCode();
-                String buildIdProbe = "";
-                try {
-                    buildIdProbe = current.getLoadedLkmBuildId();
-                } catch (Throwable ignored) {
-                }
-                final String newBuildId = buildIdProbe == null ? "" : buildIdProbe;
-                final boolean nowKsu = current.isKernelSuLoaded() || !newBuildId.isEmpty();
+                final boolean nowKsu = current.isKernelSuLoaded();
                 final String newIdentity = identity.isEmpty() ? current.getIdentity() : identity;
-                final String holderMarker = current.readMarker(SOCKET_HOLDER_ACTIVE_PATH);
-                final boolean nowHolderActive = holderMarker != null
-                        && !holderMarker.trim().isEmpty();
                 main.post(() -> {
                     boolean changed = nowRunning != running || nowExit != exitCode
-                            || nowKsu != ksuLoaded
-                            || !newBuildId.equals(loadedLkmBuildId)
-                            || nowHolderActive != socketHolderActive;
+                            || nowKsu != ksuLoaded;
                     if (!newLog.equals(logText)) {
                         logText = newLog;
                         changed = true;
@@ -457,8 +433,6 @@ public final class EngineManager {
                     running = nowRunning;
                     exitCode = nowExit;
                     ksuLoaded = nowKsu;
-                    loadedLkmBuildId = newBuildId;
-                    socketHolderActive = nowHolderActive;
                     if (changed) notifyUi();
                     pollInFlight.set(false);
                 });
@@ -581,7 +555,6 @@ public final class EngineManager {
                     installAsset(current, asset, EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
-                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     result = "Installed " + profile.id + " / "
                             + RootMethod.fromId(methodId).shortName
                             + ", root payload and SU helper under /data/local/tmp.\n" +
@@ -649,30 +622,6 @@ public final class EngineManager {
         }
     }
 
-    public boolean installOfficialKsuLkmBlocking() {
-        final IRebirthService current = service;
-        if (current == null) return false;
-        try {
-            installAsset(current, OFFICIAL_KSU_LKM_ASSET, OFFICIAL_KSU_LKM_PATH);
-            return true;
-        } catch (Throwable t) {
-            lastError = "official kernelsu lkm install: " + t;
-            return false;
-        }
-    }
-
-    public boolean installNextLkmBlocking() {
-        final IRebirthService current = service;
-        if (current == null) return false;
-        try {
-            installAsset(current, NEXT_LKM_ASSET, NEXT_LKM_PATH);
-            return true;
-        } catch (Throwable t) {
-            lastError = "kernelsu next lkm install: " + t;
-            return false;
-        }
-    }
-
     public String runSuCommandBlocking(String command) {
         final IRebirthService current = service;
         if (current == null) return "SU_ERROR: engine service not connected";
@@ -693,36 +642,6 @@ public final class EngineManager {
     }
 
     public boolean isKernelSuLoaded() { return ksuLoaded; }
-
-    public String getLoadedLkmBuildId() { return loadedLkmBuildId; }
-
-    public void installSocketHolderBlocking() {
-        final IRebirthService current = service;
-        if (current == null) return;
-        try {
-            installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    public int getPwnPid() {
-        final IRebirthService current = service;
-        if (current == null) return -1;
-        try {
-            return current.getPwnPid();
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
-
-    public boolean isSocketHolderActive() { return socketHolderActive; }
-
-    public void setSocketHolderActive(boolean active) {
-        if (socketHolderActive != active) {
-            socketHolderActive = active;
-            notifyUi();
-        }
-    }
 
     public boolean checkKernelSuLoadedBlocking() {
         final IRebirthService current = service;

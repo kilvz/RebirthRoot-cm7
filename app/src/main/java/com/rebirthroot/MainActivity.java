@@ -53,15 +53,9 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.rebirthroot.databinding.ActivityMainBinding;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -106,8 +100,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean suRootAvailable;
     private boolean rootProbeActive;
     private boolean rebootRequested;
-    private volatile boolean shizukuRestartInFlight;
-    private long lastShizukuRestartAttemptAt;
     private boolean failedThisBoot;
     private final Runnable rootProbeTicker = new Runnable() {
         @Override
@@ -139,7 +131,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean readyToExploit;
     private String readinessMessage = "Checking phone readiness…";
     private final ExecutorService rootTerminalExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService socketHolderExecutor = Executors.newSingleThreadExecutor();
     private final StringBuilder rootTerminalBuffer = new StringBuilder();
     private String rootTerminalDraft = "";
     private boolean rootTerminalWatcherGuard;
@@ -151,19 +142,15 @@ public class MainActivity extends AppCompatActivity {
     };
     private boolean reducingLoad;
     private boolean handoffInProgress;
-    private boolean socketHolderRequestInFlight;
     private String handoffProgressText = "";
     private long lastHandoffDurationMs = -1;
-    private String lastLoadedLkmSummary = "";
     private boolean surveyRunning;
     private boolean hardeningBusy;
     private boolean autoHardening = true;
     private final StringBuilder liveHandoffLog = new StringBuilder();
     private long lastLiveLogPostAt;
     private String hardeningMode = "susfs";
-    private static final String KAZESU_HARDEN_DEFAULT = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
-    private static final String GENERIC_HARDEN_DEFAULT = "Generic hardening: enables selinux_hide, removes stale KazeZygisk leftovers, and restores SELinux enforcing. Apply it automatically with the Handoff checkbox.";
-    private String hardeningStatusText = KAZESU_HARDEN_DEFAULT;
+    private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
     private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
         StringBuilder s = new StringBuilder();
@@ -326,17 +313,6 @@ public class MainActivity extends AppCompatActivity {
 
     private String suManagerId = "auto";
     private String suCustomPackage = "";
-    private static final String[] LKM_OVERRIDE_IDS = {
-            "auto", "kazesu", "bakasu", "kernelsu", "next"
-    };
-    private static final String[] LKM_OVERRIDE_LABELS = {
-            "Auto (from manager)",
-            "KazeSU patched LKM",
-            "BakaSU / ReSukiSU patched LKM",
-            "KernelSU patched LKM",
-            "KernelSU Next patched LKM"
-    };
-    private String lkmOverride = "auto";
     private String resolvedManagerPackage;
     private RootMethod rootMethod = RootMethod.DEFAULT;
 
@@ -387,16 +363,12 @@ public class MainActivity extends AppCompatActivity {
             suManagerId = "auto";
         }
         suCustomPackage = prefs.getString("su_custom_package", "");
-        lkmOverride = prefs.getString("lkm_override", "auto");
-        if (lkmOverrideIndex(lkmOverride) < 0) lkmOverride = "auto";
-        lastLoadedLkmSummary = prefs.getString("last_loaded_lkm", "");
         rootMethod = RootMethod.fromId(
                 prefs.getString("root_method", RootMethod.DEFAULT.id));
 
         engine = EngineManager.get(this);
         setupDevice();
         setupSuManagerUi();
-        setupLkmOverrideUi();
         setupRootMethodUi();
         engine.setSelectedMethod(rootMethod.id);
         setupActions();
@@ -586,56 +558,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private static int lkmOverrideIndex(String id) {
-        for (int i = 0; i < LKM_OVERRIDE_IDS.length; i++) {
-            if (LKM_OVERRIDE_IDS[i].equals(id)) return i;
-        }
-        return -1;
-    }
-
-    private SuManagerSupport.ManagerKind effectiveManagerKind(String pkg) {
-        if ("kazesu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.KAZESU;
-        if ("bakasu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.BAKASU;
-        if ("kernelsu".equals(lkmOverride)) return SuManagerSupport.ManagerKind.KERNELSU;
-        if ("next".equals(lkmOverride)) return SuManagerSupport.ManagerKind.NEXT;
-        return SuManagerSupport.managerKind(this, pkg);
-    }
-
-    private void setupLkmOverrideUi() {
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, LKM_OVERRIDE_LABELS);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        b.spinnerLkm.setAdapter(adapter);
-        b.spinnerLkm.setSelection(Math.max(0, lkmOverrideIndex(lkmOverride)), false);
-        b.spinnerLkm.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                String selected = LKM_OVERRIDE_IDS[position];
-                if (!selected.equals(lkmOverride)) {
-                    lkmOverride = selected;
-                    prefs.edit().putString("lkm_override", selected).apply();
-                    renderAll();
-                }
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-    }
-
-    private void renderLkmOverrideUi() {
-        if (b == null) return;
-        int idx = Math.max(0, lkmOverrideIndex(lkmOverride));
-        if (b.spinnerLkm.getSelectedItemPosition() != idx) {
-            b.spinnerLkm.setSelection(idx, false);
-        }
-        boolean locked = handoffInProgress || (rootDetected && (engine.isKernelSuLoaded() || suRootAvailable));
-        b.spinnerLkm.setEnabled(!locked);
-        b.spinnerLkm.setAlpha(locked ? 0.45f : 1f);
-        b.lkmHint.setAlpha(locked ? 0.45f : 1f);
-    }
-
     private void setupRootMethodUi() {
         b.spinnerRootMethod.setAdapter(new RootMethodAdapter());
         b.spinnerRootMethod.setSelection(RootMethod.indexOf(rootMethod.id), false);
@@ -679,7 +601,6 @@ public class MainActivity extends AppCompatActivity {
         b.btnExploitAnyway.setOnClickListener(v -> confirmExploitAnyway());
         b.btnReduceLoad.setOnClickListener(v -> reduceCpuLoad());
         b.btnHandoffRoot.setOnClickListener(v -> assignRootToManager());
-        b.btnSocketHolder.setOnClickListener(v -> requestSocketHolder());
         b.btnTerminalBack.setOnClickListener(v -> showHome());
         b.btnDone.setOnClickListener(v -> {
             runDone = false;
@@ -693,7 +614,7 @@ public class MainActivity extends AppCompatActivity {
             setHardeningMode("manual");
             String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
             String ksud = SuManagerSupport.resolveKsudPath(this, pkg);
-            SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
+            SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
             String script = kind == SuManagerSupport.ManagerKind.KAZESU
                     ? buildManualHardenScript(ksud, false, true)
                     : buildGenericHardenScript(ksud, SuManagerSupport.supportsAvcSpoof(kind));
@@ -795,82 +716,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateCustomRowVisibility() {
         b.suCustomRow.setVisibility("other".equals(suManagerId) ? View.VISIBLE : View.GONE);
-    }
-
-    /**
-     * Keep Shizuku available after root handoff. Once a manager is loaded,
-     * restart Shizuku through root (the same native starter Shizuku uses for
-     * ADB/root startup) if its binder has stopped.
-     */
-    private void ensureShizukuAfterRoot(boolean force) {
-        if (shizukuRestartInFlight) return;
-        long now = SystemClock.elapsedRealtime();
-        if (!force && now - lastShizukuRestartAttemptAt < 15000) return;
-        if (!engine.isShizukuInstalled()) return;
-        if (engine.hasShizukuBinder()) return;
-        shizukuRestartInFlight = true;
-        lastShizukuRestartAttemptAt = now;
-        final String pkg = engine.getShizukuPackage();
-        String resolvedNativeDir = null;
-        try {
-            ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
-            resolvedNativeDir = ai.nativeLibraryDir;
-        } catch (Throwable ignored) {
-        }
-        final String nativeDir = resolvedNativeDir;
-        new Thread(() -> {
-            try {
-                if (pkg != null && !engine.hasShizukuBinder()) {
-                    startShizukuViaRoot(pkg, nativeDir);
-                }
-                long deadline = SystemClock.elapsedRealtime() + 8000;
-                while (SystemClock.elapsedRealtime() < deadline) {
-                    if (engine.hasShizukuBinder()) break;
-                    try { Thread.sleep(400); } catch (InterruptedException e) { break; }
-                }
-            } finally {
-                shizukuRestartInFlight = false;
-                main.post(() -> {
-                    if (engine.hasShizukuBinder() && engine.hasShizukuPermission()) {
-                        engine.ensureBound();
-                    }
-                    if (b != null) {
-                        renderShizukuState();
-                        renderAll();
-                    }
-                });
-            }
-        }, "rebirth-shizuku-restart").start();
-    }
-
-    private void startShizukuViaRoot(String pkg, String nativeDir) {
-        String lib = (nativeDir == null || nativeDir.isEmpty())
-                ? "" : nativeDir + "/libshizuku.so";
-        StringBuilder script = new StringBuilder();
-        script.append("PKG=").append(SuManagerSupport.shellQuote(pkg)).append('\n');
-        script.append("LIB=").append(SuManagerSupport.shellQuote(lib)).append('\n');
-        script.append("if [ ! -f \"$LIB\" ]; then LIB=$(find /data/app -path \"*/$PKG*/lib/arm64/libshizuku.so\" 2>/dev/null | head -1); fi\n");
-        script.append("if [ -n \"$LIB\" ] && [ -f \"$LIB\" ]; then\n");
-        script.append("  if head -c 4 \"$LIB\" 2>/dev/null | grep -q ELF; then\n");
-        script.append("    if [ -x \"$LIB\" ]; then \"$LIB\" >/dev/null 2>&1; else\n");
-        script.append("      cp -f \"$LIB\" /data/local/tmp/rebirth_shizuku_starter 2>/dev/null\n");
-        script.append("      chmod 755 /data/local/tmp/rebirth_shizuku_starter 2>/dev/null\n");
-        script.append("      /data/local/tmp/rebirth_shizuku_starter >/dev/null 2>&1\n");
-        script.append("    fi\n");
-        script.append("  else\n");
-        script.append("    sh \"$LIB\" >/dev/null 2>&1\n");
-        script.append("  fi\n");
-        script.append("  echo SHIZUKU_STARTED_BY_ROOT\n");
-        script.append("else\n");
-        script.append("  for S in \"/storage/emulated/0/Android/data/$PKG/start.sh\" \"/sdcard/Android/data/$PKG/start.sh\"; do\n");
-        script.append("    if [ -f \"$S\" ]; then sh \"$S\" >/dev/null 2>&1; echo SHIZUKU_STARTED_LEGACY; break; fi\n");
-        script.append("  done\n");
-        script.append("fi\n");
-        String cmd = script.toString();
-        String out = runSuDirect(cmd, 6000);
-        if (rootScriptFailed(out)) {
-            try { SuManagerSupport.runRootScript(cmd, 6000); } catch (Throwable ignored) {}
-        }
     }
 
     private void handleShizukuAccess() {
@@ -1104,13 +949,11 @@ public class MainActivity extends AppCompatActivity {
         renderShizukuState();
         renderSuStatus();
         renderCustomManagerRow();
-        renderLkmOverrideUi();
         if (b.homeContainer.getVisibility() == View.VISIBLE) {
             renderExploitReadiness();
             renderExploitButton();
             renderHandoffCard();
             renderHardeningCard();
-            renderSocketHolderCard();
             renderSteps();
         }
         renderTerminalStatus();
@@ -1131,88 +974,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnUnrootReboot.setEnabled(false);
         b.btnUnrootReboot.setText("Rebooting…");
         Toast.makeText(this, "Rebooting to clear root…", Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            boolean issued = tryRebootViaRoot();
-            if (!issued && engine.hasService()) {
-                issued = true;
-                engine.rebootDevice();
-            }
-            if (!issued) {
-                main.post(() -> {
-                    rebootRequested = false;
-                    if (b != null) {
-                        b.btnUnrootReboot.setEnabled(true);
-                        b.btnUnrootReboot.setText("Unroot & Reboot");
-                    }
-                    Toast.makeText(this,
-                            "Reboot failed: Shizuku is off and root reboot did not run",
-                            Toast.LENGTH_LONG).show();
-                });
-                return;
-            }
-            // If the reboot syscall did not take effect, let the user retry.
-            try { Thread.sleep(8000); } catch (InterruptedException ignored) {}
-            main.post(() -> {
-                if (isFinishing()) return;
-                rebootRequested = false;
-                if (b != null) {
-                    b.btnUnrootReboot.setEnabled(true);
-                    b.btnUnrootReboot.setText("Unroot & Reboot");
-                }
-                Toast.makeText(this, "Reboot command sent, but device is still up",
-                        Toast.LENGTH_LONG).show();
-            });
-        }, "rebirth-reboot").start();
-    }
-
-    /** Reboot without needing Shizuku: use the active root transport. */
-    private boolean tryRebootViaRoot() {
-        if (runRebootCommand("/system/bin/su", "-M", "-c", "echo REBOOT_ISSUED; reboot")) {
-            return true;
-        }
-        try {
-            String out = SuManagerSupport.runRootScript("echo REBOOT_ISSUED; reboot", 3000);
-            if (out != null && out.contains("REBOOT_ISSUED")) return true;
-        } catch (Throwable ignored) {
-        }
-        return runRebootCommand("/system/bin/su", "-c", "echo REBOOT_ISSUED; reboot");
-    }
-
-    private boolean runRebootCommand(String... command) {
-        Process p = null;
-        boolean issued = false;
-        try {
-            p = new ProcessBuilder(command).redirectErrorStream(true).start();
-            InputStream in = p.getInputStream();
-            StringBuilder out = new StringBuilder();
-            long deadline = SystemClock.elapsedRealtime() + 4000;
-            while (SystemClock.elapsedRealtime() < deadline) {
-                while (in.available() > 0) {
-                    int c = in.read();
-                    if (c < 0) break;
-                    out.append((char) c);
-                }
-                if (out.indexOf("REBOOT_ISSUED") >= 0) {
-                    issued = true;
-                    return true;
-                }
-                if (!p.isAlive()) break;
-                try { Thread.sleep(50); } catch (InterruptedException e) { break; }
-            }
-            while (in.available() > 0) {
-                int c = in.read();
-                if (c < 0) break;
-                out.append((char) c);
-            }
-            issued = out.indexOf("REBOOT_ISSUED") >= 0;
-            return issued;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            if (!issued && p != null) {
-                try { p.destroyForcibly(); } catch (Throwable ignored) {}
-            }
-        }
+        engine.rebootDevice();
     }
 
     private void renderRootStatusCard() {
@@ -1275,7 +1037,6 @@ public class MainActivity extends AppCompatActivity {
                 suRootAvailable = suRootNow;
                 rootStatusDetail = detail;
                 if (changed && b != null) renderAll();
-                if (rooted && !engine.hasShizukuBinder()) ensureShizukuAfterRoot(false);
             });
         });
     }
@@ -1294,12 +1055,8 @@ public class MainActivity extends AppCompatActivity {
             if (!engine.isShizukuInstalled()) {
                 b.shizukuStatus.setText("Not installed");
                 b.btnShizukuAccess.setText("Install");
-            } else if (rootDetected && shizukuRestartInFlight) {
-                b.shizukuStatus.setText("Restarting Shizuku…");
-                b.btnShizukuAccess.setText("Open");
             } else {
-                b.shizukuStatus.setText(rootDetected
-                        ? "Not running — tap to restart" : "Not running");
+                b.shizukuStatus.setText("Not running");
                 b.btnShizukuAccess.setText("Open");
             }
             b.btnShizukuAccess.setVisibility(View.VISIBLE);
@@ -1739,115 +1496,6 @@ public class MainActivity extends AppCompatActivity {
         state.setTextColor(ContextCompat.getColor(this, stateColor));
     }
 
-    private void renderSocketHolderCard() {
-        boolean show = rootDetected
-                && RootMethod.CVE_2026_143466.id.equals(rootMethod.id);
-        b.socketHolderCard.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (!show) {
-            socketHolderRequestInFlight = false;
-            return;
-        }
-        boolean active = engine.isSocketHolderActive();
-        if (active) {
-            b.socketHolderStatus.setText("Root-owned holder active");
-            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.success_green));
-            b.socketHolderDetail.setText("The trigger sockets are held by a uid 0 process. Keep the holder alive until reboot; do not kill it.");
-            b.btnSocketHolder.setText("Root-owned holder active");
-            b.btnSocketHolder.setEnabled(false);
-        } else if (socketHolderRequestInFlight) {
-            b.socketHolderStatus.setText("Moving trigger sockets…");
-            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
-            b.socketHolderDetail.setText("Starting the root-owned holder and duplicating the open trigger-socket file descriptors.");
-            b.btnSocketHolder.setText("Moving…");
-            b.btnSocketHolder.setEnabled(false);
-        } else {
-            b.socketHolderStatus.setText("Trigger sockets are not held");
-            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
-            b.socketHolderDetail.setText("Stopping Shizuku or turning off USB debugging while root is active can panic the phone. Move the trigger sockets first if you need to do that.");
-            b.btnSocketHolder.setText("Move the open trigger sockets to a root-owned holder");
-            b.btnSocketHolder.setEnabled(true);
-        }
-    }
-
-    private void requestSocketHolder() {
-        if (socketHolderRequestInFlight || engine.isSocketHolderActive()) return;
-        if (!rootDetected) {
-            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        socketHolderRequestInFlight = true;
-        renderAll();
-        socketHolderExecutor.execute(() -> {
-            boolean helperInstalled = true;
-            try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
-            int pid = engine.getPwnPid();
-            if (pid <= 1) {
-                String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 1500);
-                try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
-            }
-            String result = pid > 1
-                    ? runTerminalCommand(EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1")
-                    : "ENGINE_PID_NOT_FOUND";
-            boolean launched = pid > 1 && result != null
-                    && !result.contains("No such file or directory")
-                    && !result.contains("Permission denied")
-                    && !result.contains("not found");
-            boolean active = false;
-            if (launched) {
-                for (int i = 0; i < 60; i++) {
-                    if (engine.isSocketHolderActive()) { active = true; break; }
-                    String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
-                    if (marker != null && !marker.trim().isEmpty()) {
-                        engine.setSocketHolderActive(true);
-                        active = true;
-                        break;
-                    }
-                    try { Thread.sleep(100); } catch (InterruptedException ignored) { }
-                }
-            }
-            final boolean nowActive = active || engine.isSocketHolderActive();
-            final boolean launchOk = launched;
-            main.post(() -> {
-                socketHolderRequestInFlight = false;
-                if (nowActive) {
-                    Toast.makeText(this, "Trigger sockets are now held by a uid 0 process.", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(this, launchOk
-                                    ? "Holder did not start — check the root transport"
-                                    : "Could not reach the running engine", Toast.LENGTH_LONG).show();
-                }
-                renderAll();
-            });
-        });
-    }
-
-    /** Move the 143466 trigger sockets to a uid 0 holder before retiring Shizuku's engine. */
-    private boolean moveTriggerSocketsToRootHolder() {
-        if (!RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) return false;
-        try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
-        int pid = engine.getPwnPid();
-        if (pid <= 1) {
-            String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 2000);
-            try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
-        }
-        if (pid <= 1) return false;
-        String cmd = EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1";
-        String out = runSuDirect(cmd, 6000);
-        if (out != null && (out.contains("SU_ERROR:") || out.contains("SU_TIMEOUT"))) {
-            try { SuManagerSupport.runRootScript(cmd, 6000); } catch (Throwable ignored) {}
-        }
-        for (int i = 0; i < 40; i++) {
-            String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
-            if (marker != null && !marker.trim().isEmpty()) {
-                engine.setSocketHolderActive(true);
-                return true;
-            }
-            if (engine.isSocketHolderActive()) return true;
-            try { Thread.sleep(100); } catch (InterruptedException ignored) {}
-        }
-        return engine.isSocketHolderActive();
-    }
-
     private void renderHandoffCard() {
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         String label = pkg == null ? "No SU manager selected"
@@ -1869,15 +1517,10 @@ public class MainActivity extends AppCompatActivity {
             status = "Root required";
             detail = "Run Exploit first, then assign the root session to " + label + ".";
         } else if (assigned) {
-            String loadedSummary = describeLkmBuildId(engine.getLoadedLkmBuildId());
-            if (loadedSummary.startsWith("unknown") && !lastLoadedLkmSummary.isEmpty()) {
-                loadedSummary = lastLoadedLkmSummary;
-            }
             status = "Root assigned";
             detail = label + " is managing the active root session."
                     + (lastHandoffDurationMs >= 0
-                    ? " Last handoff: " + lastHandoffDurationMs + " ms." : "")
-                    + "\nLoaded LKM: " + loadedSummary;
+                    ? " Last handoff: " + lastHandoffDurationMs + " ms." : "");
         } else if (engine.isPwnStageAlive()) {
             // pwn_stage parks forever after PWN_SUCCESS, so the in-memory
             // listener has to be stopped by the process exiting on attach.
@@ -1892,7 +1535,7 @@ public class MainActivity extends AppCompatActivity {
         }
         b.handoffStatus.setText(status);
         b.handoffDetail.setText(detail);
-        boolean kazeSu = effectiveManagerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         if (b.switchAutoHardening.isChecked() != autoHardening) {
             b.switchAutoHardening.setChecked(autoHardening);
         }
@@ -1902,14 +1545,9 @@ public class MainActivity extends AppCompatActivity {
         boolean controlsEnabled = !handoffInProgress && !assigned;
         b.switchAutoHardening.setEnabled(controlsEnabled);
         b.switchAutoHardening.setAlpha(controlsEnabled ? 1f : 0.45f);
-        b.switchAutoHardening.setText(kazeSu
-                ? "Apply hardening when assigning root"
-                : "Apply generic hardening when assigning root");
-        // SUSFS / Manual SELinux-label hardening are KazeSU-only paths.
-        b.handoffHardenMethodGroup.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
-        b.handoffHardenMethodGroup.setAlpha(kazeSu && autoHardening && controlsEnabled ? 1f : 0.45f);
-        b.radioHardenSusfs.setEnabled(kazeSu && controlsEnabled && autoHardening);
-        b.radioHardenManual.setEnabled(kazeSu && controlsEnabled && autoHardening);
+        b.handoffHardenMethodGroup.setAlpha(autoHardening && controlsEnabled ? 1f : 0.45f);
+        b.radioHardenSusfs.setEnabled(controlsEnabled && autoHardening && kazeSu);
+        b.radioHardenManual.setEnabled(controlsEnabled && autoHardening);
         if (handoffInProgress) {
             b.btnHandoffRoot.setText("Assigning…");
         } else if (assigned) {
@@ -1924,23 +1562,15 @@ public class MainActivity extends AppCompatActivity {
         if (b == null) return;
         boolean enabled = rootDetected && !hardeningBusy;
         String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
-        boolean kazeSu = effectiveManagerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
-        // SUSFS guard LKM and manual SELinux-label patching are KazeSU-only.
-        b.btnHardenApply.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
-        b.btnHardenManual.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
+        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         b.btnHardenApply.setEnabled(enabled && kazeSu);
-        b.btnHardenManual.setEnabled(enabled && kazeSu);
+        b.btnHardenManual.setEnabled(enabled);
         b.btnHardenDisableAdb.setEnabled(enabled);
         b.btnHardenEnableAdb.setEnabled(enabled);
         if (hardeningBusy) {
             b.hardeningStatus.setText("Running root fixes…");
         } else if (!rootDetected) {
             b.hardeningStatus.setText("Root required — run Exploit and assign root first.");
-        } else if (!kazeSu && (hardeningStatusText == null
-                || hardeningStatusText.isEmpty()
-                || hardeningStatusText.equals(KAZESU_HARDEN_DEFAULT)
-                || hardeningStatusText.contains("SUSFS_HARDEN_DONE"))) {
-            b.hardeningStatus.setText(GENERIC_HARDEN_DEFAULT);
         } else {
             b.hardeningStatus.setText(hardeningStatusText);
         }
@@ -1958,161 +1588,6 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
-    private String sha256Asset(String assetName) {
-        try (InputStream in = getAssets().open(assetName)) {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            byte[] digest = md.digest();
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) hex.append(String.format(Locale.US, "%02x", b & 0xff));
-            return hex.toString();
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static final String[][] KNOWN_LKM_BUILD_IDS = {
-            {"ca07170ee876b6f4ac4012495c4892cee92187d2",
-                    "BakaSU/ReSukiSU patched LKM (direct hooks, no dispatcher/tracepoint, su fast path)"},
-            {"dd67acd05982d8a7e98e3980cb34f7601d466978",
-                    "OLD BakaSU LKM (direct hooks, no faccessat su path)"},
-            {"f95f45e15bc3d6c6a403940b0fdadd2b11e812c4",
-                    "OLD BakaSU LKM (faccessat unhooked, but sys_enter tracepoint active)"},
-            {"3f1b23ed93753f27e9c08e6c59f3722f99309caa",
-                    "OLD BakaSU LKM (faccessat still hooked)"},
-            {"ed4d3ce8d3a77f82cde25b9f252a56d995d05351",
-                    "KazeSU patched LKM (v1.4.30 restore)"},
-            {"3f4807378e52d2bb020034636cc39927e88607bf", "OLD KazeSU patched LKM (v1.4.34+)"},
-            {"874de00e1b73424d19bbdee201e519ed33d15991", "KernelSU patched LKM"},
-            {"6fa6ca06f4297ea14a7f365bf2cbaf4b8375e631", "KernelSU Next patched LKM"},
-    };
-
-    private static String describeLkmBuildId(String buildId) {
-        String id = buildId == null ? "" : buildId.trim().toLowerCase(Locale.US);
-        if (id.isEmpty()) return "unknown LKM (build-id unavailable)";
-        for (String[] row : KNOWN_LKM_BUILD_IDS) {
-            if (row[0].equals(id)) {
-                return row[1] + " [" + id.substring(0, 12) + "]";
-            }
-        }
-        return "unknown LKM [" + (id.length() > 24 ? id.substring(0, 24) : id) + "]";
-    }
-
-    private byte[] assetNoteSection(String assetName) {
-        try (InputStream in = getAssets().open(assetName)) {
-            ByteArrayOutputStream all = new ByteArrayOutputStream();
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) all.write(buf, 0, n);
-            byte[] b = all.toByteArray();
-            if (b.length < 64 || b[0] != 0x7f || b[1] != 'E' || b[2] != 'L'
-                    || b[3] != 'F' || b[4] != 2) return null;
-            ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
-            long shoff = bb.getLong(0x28);
-            int shentsize = bb.getShort(0x3a) & 0xffff;
-            int shnum = bb.getShort(0x3c) & 0xffff;
-            int shstrndx = bb.getShort(0x3e) & 0xffff;
-            if (shoff <= 0 || shentsize < 64 || shnum <= 0 || shstrndx >= shnum
-                    || shoff + (long) shentsize * shnum > b.length) return null;
-            int shstrHdr = (int) shoff + shstrndx * shentsize;
-            long shstrOff = bb.getLong(shstrHdr + 24);
-            long shstrSize = bb.getLong(shstrHdr + 32);
-            if (shstrOff < 0 || shstrSize <= 0
-                    || shstrOff + shstrSize > b.length) return null;
-            int strEnd = (int) (shstrOff + shstrSize);
-            for (int i = 0; i < shnum; i++) {
-                int hdr = (int) shoff + i * shentsize;
-                int nameOff = bb.getInt(hdr);
-                long namePos = shstrOff + (nameOff & 0xffffffffL);
-                if (namePos < 0 || namePos >= strEnd) continue;
-                int start = (int) namePos;
-                int p = start;
-                while (p < strEnd && b[p] != 0) p++;
-                String name = new String(b, start, p - start, StandardCharsets.UTF_8);
-                if (!".note.gnu.build-id".equals(name)) continue;
-                long off = bb.getLong(hdr + 24);
-                long size = bb.getLong(hdr + 32);
-                if (off < 0 || size <= 0 || size > 64 || off + size > b.length) return null;
-                byte[] note = new byte[(int) size];
-                System.arraycopy(b, (int) off, note, 0, (int) size);
-                return note;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static String buildIdFromNote(byte[] note) {
-        if (note == null || note.length < 20) return "";
-        try {
-            ByteBuffer bb = ByteBuffer.wrap(note).order(ByteOrder.LITTLE_ENDIAN);
-            int namesz = bb.getInt(0);
-            int descsz = bb.getInt(4);
-            int off = 12 + ((namesz + 3) & ~3);
-            if (descsz <= 0 || off + descsz > note.length) {
-                off = note.length - 20;
-                descsz = 20;
-            }
-            StringBuilder hex = new StringBuilder(descsz * 2);
-            for (int i = 0; i < descsz; i++) {
-                hex.append(String.format(Locale.US, "%02x", note[off + i] & 0xff));
-            }
-            return hex.toString();
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
-    private String buildIdForAsset(String assetName) {
-        return buildIdFromNote(assetNoteSection(assetName));
-    }
-
-    private String noteHashForAsset(String assetName) {
-        byte[] note = assetNoteSection(assetName);
-        if (note == null) return "";
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(note);
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) hex.append(String.format(Locale.US, "%02x", b & 0xff));
-            return hex.toString();
-        } catch (Throwable ignored) {
-            return "";
-        }
-    }
-
-    private static boolean lkmMatchesSelected(String expectedBuildId, String expectedNoteSha,
-                                              String actualBuildId, String actualNoteSha) {
-        if (expectedBuildId != null && !expectedBuildId.isEmpty()
-                && actualBuildId != null && !actualBuildId.isEmpty()) {
-            return expectedBuildId.equalsIgnoreCase(actualBuildId);
-        }
-        if (expectedNoteSha != null && !expectedNoteSha.isEmpty()
-                && actualNoteSha != null && !actualNoteSha.isEmpty()) {
-            return expectedNoteSha.equalsIgnoreCase(actualNoteSha);
-        }
-        return false;
-    }
-
-    private static String loadedLkmSummary(String buildId, String noteSha) {
-        String desc = describeLkmBuildId(buildId);
-        if (!desc.startsWith("unknown") || noteSha == null || noteSha.isEmpty()) return desc;
-        return desc + " note-sha256="
-                + (noteSha.length() > 16 ? noteSha.substring(0, 16) : noteSha);
-    }
-
-    private static String extractPrefixed(String text, String prefix) {
-        if (text == null) return "";
-        int start = text.indexOf(prefix);
-        if (start < 0) return "";
-        start += prefix.length();
-        int end = text.indexOf('\n', start);
-        if (end < 0) end = text.length();
-        return text.substring(start, end).replace("\r", "").trim();
-    }
-
     private void stageAllAssetsToCache(SuManagerSupport.ManagerKind kind) throws Exception {
         int helperStaged = prefs == null ? -1 : prefs.getInt("staged_helper_version", -1);
         boolean helperForce = helperStaged != BuildConfig.VERSION_CODE;
@@ -2122,23 +1597,16 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean kaze = kind == SuManagerSupport.ManagerKind.KAZESU;
         boolean baka = kind == SuManagerSupport.ManagerKind.BAKASU;
-        boolean ksu = kind == SuManagerSupport.ManagerKind.KERNELSU;
-        boolean next = kind == SuManagerSupport.ManagerKind.NEXT;
-        if (!kaze && !baka && !ksu && !next) return;
-        // Always refresh the selected patched LKM in cache so changing the
-        // manual Patched LKM selector takes effect immediately without relying
-        // on the per-app-version staging marker.
+        if (!kaze && !baka) return;
+        int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
+        boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
         if (kaze) {
-            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, true);
-            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, true);
-        } else if (baka) {
-            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, true);
-        } else if (ksu) {
-            extractAssetToCache(EngineManager.OFFICIAL_KSU_LKM_ASSET, true);
+            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
         } else {
-            extractAssetToCache(EngineManager.NEXT_LKM_ASSET, true);
+            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, lkmForce);
         }
-        if (prefs != null) {
+        if (lkmForce && prefs != null) {
             prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
         }
     }
@@ -2285,6 +1753,22 @@ public class MainActivity extends AppCompatActivity {
             out = "Error: " + t;
         }
         return out;
+    }
+
+    private boolean verifySusfsActive(String ksudPath) {
+        try {
+            String script = SuManagerSupport.ksudPrelude(ksudPath)
+                    + "if [ -z \"$KSUD\" ]; then echo VERIFY_NO_KSUD; exit 0; fi\n"
+                    + "echo VERIFY_SUSFS=$(\"$KSUD\" susfs status 2>/dev/null)\n"
+                    + "echo VERIFY_ENFORCE=$(getenforce 2>/dev/null)\n";
+            String out = executeRootScriptStreaming(script, 6_000, null, true);
+            if (out == null) return false;
+            String lower = out.toLowerCase(Locale.US);
+            return lower.contains("verify_susfs=true")
+                    && out.contains("VERIFY_ENFORCE=Enforcing");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private boolean waitForLateMarker(String cacheDir, long timeoutMs, long handoffStart) {
@@ -2462,7 +1946,7 @@ public class MainActivity extends AppCompatActivity {
         renderHardeningCard();
         final String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
-        final SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         new Thread(() -> {
             String out = applyHardeningNow("susfs", ksudPath, false, kind);
             String marker = kind == SuManagerSupport.ManagerKind.KAZESU
@@ -2542,17 +2026,7 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Select an installed SU manager first", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (engine.isKernelSuLoaded()) {
-            String summary = describeLkmBuildId(engine.getLoadedLkmBuildId());
-            if (summary.startsWith("unknown") && !lastLoadedLkmSummary.isEmpty()) {
-                summary = lastLoadedLkmSummary;
-            }
-            Toast.makeText(this,
-                    "Module already loaded: " + summary
-                            + ". Unroot & Reboot, then run Exploit and Assign root to load the selected .ko",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
+        if (engine.isKernelSuLoaded()) return;
         final String label = SuManagerSupport.packageLabel(pkg);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         final String cacheDir = getCacheDir().getAbsolutePath();
@@ -2567,17 +2041,12 @@ public class MainActivity extends AppCompatActivity {
             } catch (Throwable ignored) {}
             new File(lateDir, "late-load-done").delete();
         } catch (Throwable ignored) {}
-        final SuManagerSupport.ManagerKind kind = effectiveManagerKind(pkg);
+        final SuManagerSupport.ManagerKind kind = SuManagerSupport.managerKind(pkg);
         final boolean kazeSu = kind == SuManagerSupport.ManagerKind.KAZESU;
         final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
-        final boolean officialKsu = kind == SuManagerSupport.ManagerKind.KERNELSU;
-        final boolean nextKsu = kind == SuManagerSupport.ManagerKind.NEXT;
-        final boolean patchedLkm = kazeSu || bakaSu || officialKsu || nextKsu;
+        final boolean patchedLkm = kazeSu || bakaSu;
         final String patchedLkmAsset = kazeSu
-                ? EngineManager.KERNELSU_LKM_ASSET
-                : bakaSu ? EngineManager.BAKASU_LKM_ASSET
-                : officialKsu ? EngineManager.OFFICIAL_KSU_LKM_ASSET
-                : EngineManager.NEXT_LKM_ASSET;
+                ? EngineManager.KERNELSU_LKM_ASSET : EngineManager.BAKASU_LKM_ASSET;
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
         final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
         final boolean doHardening = autoHardening;
@@ -2605,15 +2074,8 @@ public class MainActivity extends AppCompatActivity {
             String suResult = "";
             String hardeningResult = "";
             boolean loaded = false;
-            boolean loadedLkmMatched = false;
-            String loadedLkmIdentity = "";
-            final String expectedBuildId = buildIdForAsset(patchedLkmAsset);
-            final String expectedNoteSha = noteHashForAsset(patchedLkmAsset);
+            boolean lateOk = true;
             try {
-                appendHandoffLogLine(handoffStart, "handoff",
-                        "selected manager=" + label + " kind=" + kind
-                                + " patched LKM=" + patchedLkmAsset
-                                + (expectedBuildId.isEmpty() ? "" : " build-id=" + expectedBuildId));
                 appendHandoffLogLine(handoffStart, "handoff", "staging assets");
                 stageAllAssetsToCache(kind);
                 tStage = SystemClock.elapsedRealtime();
@@ -2633,10 +2095,6 @@ public class MainActivity extends AppCompatActivity {
                         engine.installSusfsLkmBlocking();
                     } else if (bakaSu) {
                         engine.installBakasuLkmBlocking();
-                    } else if (officialKsu) {
-                        engine.installOfficialKsuLkmBlocking();
-                    } else if (nextKsu) {
-                        engine.installNextLkmBlocking();
                     }
                     result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                             pkg, android.os.Process.myUid(), cacheDir, ksudPath,
@@ -2655,57 +2113,13 @@ public class MainActivity extends AppCompatActivity {
                         if (kazeSu) {
                             engine.installKernelsuLkmBlocking();
                             engine.installSusfsLkmBlocking();
-                        } else if (bakaSu) {
+                        } else {
                             engine.installBakasuLkmBlocking();
-                        } else if (officialKsu) {
-                            engine.installOfficialKsuLkmBlocking();
-                        } else if (nextKsu) {
-                            engine.installNextLkmBlocking();
                         }
                         loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
                                 line -> appendHandoffLogLine(handoffStart, "load", line));
                     }
                     result += "\n" + loadOut;
-                    try {
-                        String expectedHash = sha256Asset(patchedLkmAsset);
-                        String actualHash = extractPrefixed(loadOut, "REBIRTH_SU_LKM_SHA256=");
-                        if (expectedHash != null && !expectedHash.isEmpty()) {
-                            boolean ok = expectedHash.equalsIgnoreCase(actualHash);
-                            appendHandoffLogLine(handoffStart, "load",
-                                    "selected .ko sha256 " + (ok ? "verified " : "MISMATCH ")
-                                            + expectedHash + (ok ? "" : " actual=" + actualHash));
-                        }
-                        String actualBuildId = extractPrefixed(loadOut, "REBIRTH_SU_LOADED_BUILD_ID=");
-                        String actualNoteSha = extractPrefixed(loadOut, "REBIRTH_SU_LOADED_NOTE_SHA256=");
-                        if (!actualBuildId.isEmpty() || !actualNoteSha.isEmpty()) {
-                            boolean ok = lkmMatchesSelected(expectedBuildId, expectedNoteSha,
-                                    actualBuildId, actualNoteSha);
-                            loadedLkmMatched = ok;
-                            loadedLkmIdentity = loadedLkmSummary(actualBuildId, actualNoteSha);
-                            appendHandoffLogLine(handoffStart, "load",
-                                    "in-memory module " + (ok ? "verified: " : "MISMATCH: ")
-                                            + loadedLkmIdentity
-                                            + " (selected build-id=" + expectedBuildId + ")");
-                        } else if (loadOut.contains("insmod: loaded")
-                                || loadOut.contains("REBIRTH_SU_PATCHED_RC=0")) {
-                            /*
-                             * The selected .ko was loaded from a clean kernel, but this
-                             * kernel does not expose /sys/module/kernelsu/notes.  The
-                             * successful insmod of the staged file is sufficient proof;
-                             * use the selected asset build-id for the Handoff card.
-                             */
-                            loadedLkmMatched = true;
-                            loadedLkmIdentity = describeLkmBuildId(expectedBuildId)
-                                    + " (insmod verified; sysfs note unavailable)";
-                            appendHandoffLogLine(handoffStart, "load",
-                                    "in-memory module " + loadedLkmIdentity
-                                            + " (selected build-id=" + expectedBuildId + ")");
-                        } else if (loadOut.contains("REBIRTH_SU_ALREADY_LOADED")) {
-                            appendHandoffLogLine(handoffStart, "load",
-                                    "in-memory module note unavailable — cannot verify loaded build-id");
-                        }
-                    } catch (Throwable ignored) {
-                    }
                     preloadLoaded = loadOut.contains("REBIRTH_SU_LOADED")
                             || loadOut.contains("insmod: loaded")
                             || loadOut.contains("REBIRTH_SU_ALREADY_LOADED")
@@ -2721,31 +2135,51 @@ public class MainActivity extends AppCompatActivity {
                     String lateScript = SuManagerSupport.buildLateLoadScript(
                             pkg, ksudPath, knownManager);
                     boolean lateViaSu = false;
+                    String lateOut;
                     if (kazeSu && lateStarted) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load running in ksu domain");
                         setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
-                    } else if (ksuLoadedAfterPreload && patchedLkm) {
+                        lateOut = "";
+                    } else if (ksuLoadedAfterPreload && (kazeSu || bakaSu)) {
                         lateViaSu = true;
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
-                        result += executeRootScriptStreaming(lateScript, 45_000,
+                        lateOut = executeRootScriptStreaming(lateScript, 45_000,
                                 line -> appendHandoffLogLine(handoffStart, "late", line), true);
+                        result += lateOut;
                     } else {
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start");
                         setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
-                        result += runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
+                        lateOut = runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
+                        result += lateOut;
                     }
-                    boolean markerSeen = waitForLateMarker(cacheDir, 15_000, handoffStart);
-                    if (!markerSeen && patchedLkm && ksuLoadedAfterPreload && !lateViaSu) {
+                    if (lateOut == null) lateOut = "";
+                    boolean lateEarlyFailure = lateOut.contains("REBIRTH_SU_LATE_RC=126")
+                            || lateOut.contains("REBIRTH_SU_LATE_RC=127")
+                            || lateOut.contains("can't execute: Permission denied");
+                    boolean markerSeen = false;
+                    if (!lateEarlyFailure) {
+                        markerSeen = waitForLateMarker(cacheDir, 15_000, handoffStart);
+                    } else {
                         appendHandoffLogLine(handoffStart, "handoff",
-                                "late-load marker timeout — retrying via su");
-                        result += executeRootScriptStreaming(lateScript, 45_000,
-                                line -> appendHandoffLogLine(handoffStart, "late", line), true);
-                        markerSeen = waitForLateMarker(cacheDir, 8_000, handoffStart);
+                                "late-load execution denied — retrying with standalone ksud");
                     }
+                    if ((lateEarlyFailure || !markerSeen) && patchedLkm && ksuLoadedAfterPreload) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "late-load marker timeout — retrying with standalone ksud");
+                        try { new File(cacheDir, "rebirth_late/late-load-done").delete(); } catch (Throwable ignored) {}
+                        String retryOut = executeRootScriptStreaming(lateScript, 45_000,
+                                line -> appendHandoffLogLine(handoffStart, "late", line), true);
+                        result += retryOut;
+                        boolean retryFailed = retryOut.contains("REBIRTH_SU_LATE_RC=126")
+                                || retryOut.contains("REBIRTH_SU_LATE_RC=127")
+                                || retryOut.contains("REBIRTH_SU_NO_LIB");
+                        markerSeen = !retryFailed && waitForLateMarker(cacheDir, 12_000, handoffStart);
+                    }
+                    lateOk = markerSeen;
                     appendHandoffLogLine(handoffStart, "handoff",
-                            markerSeen ? "late-load marker seen" : "late-load marker timeout");
+                            markerSeen ? "late-load marker seen" : "late-load failed/marker timeout");
                 }
                 tLate = SystemClock.elapsedRealtime();
                 appendHandoffLogLine(handoffStart, "handoff", "late-load wait done");
@@ -2766,24 +2200,12 @@ public class MainActivity extends AppCompatActivity {
                         loaded = true;
                     }
                 }
-                if (loaded && patchedLkm) {
-                    String finalProbeOut = executeRootScript(
-                            SuManagerSupport.buildLoadedLkmProbeScript(), 4_000);
-                    String finalBuildId = extractPrefixed(finalProbeOut, "REBIRTH_SU_LOADED_BUILD_ID=");
-                    String finalNoteSha = extractPrefixed(finalProbeOut, "REBIRTH_SU_LOADED_NOTE_SHA256=");
-                    if (!finalBuildId.isEmpty() || !finalNoteSha.isEmpty()) {
-                        boolean ok = lkmMatchesSelected(expectedBuildId, expectedNoteSha,
-                                finalBuildId, finalNoteSha);
-                        loadedLkmMatched = ok;
-                        loadedLkmIdentity = loadedLkmSummary(finalBuildId, finalNoteSha);
-                        appendHandoffLogLine(handoffStart, "handoff",
-                                "in-memory module after late-load: "
-                                        + (ok ? "verified " : "MISMATCH ")
-                                        + loadedLkmIdentity + " (selected " + patchedLkmAsset + ")");
-                    }
-                }
                 result = result + "\nREBIRTH_SU_ALLOW_SHELL=" + (allowShell ? "--allow-shell" : "");
-                if (loaded && doHardening) {
+                if (loaded && doHardening && !lateOk) {
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            "hardening skipped — late-load did not complete");
+                    hardeningResult = "LATE_LOAD_FAILED";
+                } else if (loaded && doHardening) {
                     // Apply selected hide mode after late-load setup completed.
                     String hLabel = !kazeSu ? "generic hardening"
                             : ("manual".equals(hardeningMode)
@@ -2792,6 +2214,23 @@ public class MainActivity extends AppCompatActivity {
                     setHandoffProgressAt("Applying " + hLabel + "…", handoffStart);
                     String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,
                             line -> appendHandoffLogLine(handoffStart, "harden", line));
+                    if (kazeSu && "susfs".equals(hardeningMode)
+                            && !verifySusfsActive(ksudPath)) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "SUSFS verification failed — retrying once");
+                        try { Thread.sleep(1_200); } catch (InterruptedException ignored) {}
+                        String retryOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,
+                                line -> appendHandoffLogLine(handoffStart, "harden-retry", line));
+                        hardeningOut = hardeningOut + "\n--- SUSFS retry ---\n" + retryOut;
+                        if (!verifySusfsActive(ksudPath)) {
+                            hardeningOut = hardeningOut + "\nSUSFS_VERIFY_FAILED";
+                            appendHandoffLogLine(handoffStart, "handoff",
+                                    "SUSFS verification still failed after retry");
+                        } else {
+                            appendHandoffLogLine(handoffStart, "handoff",
+                                    "SUSFS verification passed after retry");
+                        }
+                    }
                     hardeningResult = hardeningOut;
                     result = result + "\n--- auto hardening (" + hardeningMode + ") ---\n"
                             + hardeningOut;
@@ -2825,22 +2264,17 @@ public class MainActivity extends AppCompatActivity {
             final String su = suResult;
             final String hardeningOut = hardeningResult;
             final boolean nowLoaded = loaded;
-            final boolean hardened = hardeningOut.contains("SUSFS_HARDEN_DONE")
-                    || hardeningOut.contains("HARDEN_DONE");
+            final boolean lateLoadFailed = loaded && !lateOk;
+            final boolean hardened = !lateLoadFailed
+                    && !hardeningOut.contains("SUSFS_VERIFY_FAILED")
+                    && (hardeningOut.contains("SUSFS_HARDEN_DONE")
+                    || hardeningOut.contains("HARDEN_DONE"));
             final boolean shellOk = (su != null && su.contains("uid=0")) || hardened;
             final boolean hardeningSkipped = nowLoaded && !doHardening;
-            final boolean lkmVerified = loadedLkmMatched;
-            final String finalLkmIdentity = loadedLkmIdentity;
             setHandoffProgressAt("Finalizing handoff…", handoffStart);
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
-                if (RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) {
-                    appendHandoffLogLine(handoffStart, "handoff", "moving trigger sockets to root holder");
-                    boolean held = moveTriggerSocketsToRootHolder();
-                    appendHandoffLogLine(handoffStart, "handoff",
-                            held ? "socket holder active" : "socket holder not activated");
-                }
                 engine.retireEngine();
                 if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }
@@ -2851,12 +2285,6 @@ public class MainActivity extends AppCompatActivity {
             main.post(() -> {
                 handoffInProgress = false;
                 if (nowLoaded) lastHandoffDurationMs = finalDuration;
-                if (nowLoaded && !finalLkmIdentity.isEmpty()) {
-                    lastLoadedLkmSummary = finalLkmIdentity;
-                    if (prefs != null) {
-                        prefs.edit().putString("last_loaded_lkm", finalLkmIdentity).apply();
-                    }
-                }
                 if (b != null && !finalLog.isEmpty()) {
                     b.handoffLiveLog.setText(finalLog);
                     b.handoffLiveLog.setVisibility(View.VISIBLE);
@@ -2879,11 +2307,12 @@ public class MainActivity extends AppCompatActivity {
                     toast = "Handoff failed: libksud.so not found";
                 } else if (!nowLoaded) {
                     toast = "Handoff failed: manager did not load";
-                } else if (patchedLkm && !finalLkmIdentity.isEmpty() && !lkmVerified) {
-                    toast = "LKM MISMATCH — loaded: " + finalLkmIdentity
-                            + "; selected: " + patchedLkmAsset;
+                } else if (lateLoadFailed) {
+                    toast = "Root loaded but late-load failed — reboot and retry";
                 } else if (hardeningSkipped) {
                     toast = "Root assigned to " + label + " (hardening skipped)";
+                } else if (hardeningOut.contains("SUSFS_VERIFY_FAILED")) {
+                    toast = "Root assigned, but SUSFS hardening failed — apply manually";
                 } else if (hardened) {
                     toast = "Root assigned to " + label + " + hardening applied";
                 } else if (shellOk) {
@@ -2893,7 +2322,6 @@ public class MainActivity extends AppCompatActivity {
                 }
                 Toast.makeText(this, toast, Toast.LENGTH_LONG).show();
                 requestRootStatusProbe();
-                if (nowLoaded) ensureShizukuAfterRoot(true);
                 renderHardeningCard();
                 renderAll();
             });
