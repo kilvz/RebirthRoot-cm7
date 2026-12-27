@@ -149,7 +149,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean autoHardening = true;
     private final StringBuilder liveHandoffLog = new StringBuilder();
     private long lastLiveLogPostAt;
-    private String hardeningMode = "susfs";
+    private String hardeningMode = "manual";
     private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
 
     private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
@@ -340,12 +340,18 @@ public class MainActivity extends AppCompatActivity {
         });
 
         prefs = getSharedPreferences("rebirth", MODE_PRIVATE);
-        if (!prefs.getBoolean("hardening_mode_reset_1417", false)) {
-            hardeningMode = "susfs";
+        if (!prefs.getBoolean("hardening_mode_reset_1429fix4", false)) {
+            /*
+             * Use SELinux-label hiding by default. SUSFS sus_path can hide
+             * /data/system/kazezygisk from zygote/system_server before
+             * KazeZygisk's late attach can dlopen libkazezygisk.so.
+             * SUSFS remains selectable in the Hardening card.
+             */
+            hardeningMode = "manual";
             prefs.edit().putString("hardening_mode", hardeningMode)
-                    .putBoolean("hardening_mode_reset_1417", true).apply();
+                    .putBoolean("hardening_mode_reset_1429fix4", true).apply();
         } else {
-            hardeningMode = prefs.getString("hardening_mode", "susfs");
+            hardeningMode = prefs.getString("hardening_mode", "manual");
             if (!"manual".equals(hardeningMode)) hardeningMode = "susfs";
         }
         autoHardening = prefs.getBoolean("auto_hardening", true);

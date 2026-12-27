@@ -184,6 +184,24 @@ final class SuManagerSupport {
         s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
         s.append("D=/data/local/tmp/rebirthroot\n");
         s.append("mkdir -p \"$D\" 2>/dev/null\n");
+        // If this is a re-root/soft reboot with the SUSFS guard still loaded,
+        // remove its sus_path hiding before KazeZygisk needs to dlopen
+        // /data/system/kazezygisk/lib64/libkazezygisk.so in zygote/system_server.
+        s.append("if [ -x /data/adb/ksud ]; then\n");
+        s.append("  /data/adb/ksud susfs autoload disable >/dev/null 2>&1\n");
+        s.append("  /data/adb/ksud susfs config set auto_start_enabled false >/dev/null 2>&1\n");
+        s.append("  /data/adb/ksud susfs config set sus_paths '' >/dev/null 2>&1\n");
+        s.append("  if /data/adb/ksud susfs status 2>/dev/null | grep -qi true; then\n");
+        s.append("    /data/adb/ksud susfs unload >/dev/null 2>&1\n");
+        s.append("  fi\n");
+        s.append("fi\n");
+        s.append("if [ -x /data/adb/ksu/bin/ksud ]; then\n");
+        s.append("  if /data/adb/ksu/bin/ksud susfs status 2>/dev/null | grep -qi true; then\n");
+        s.append("    /data/adb/ksu/bin/ksud susfs autoload disable >/dev/null 2>&1\n");
+        s.append("    /data/adb/ksu/bin/ksud susfs config set sus_paths '' >/dev/null 2>&1\n");
+        s.append("    /data/adb/ksu/bin/ksud susfs unload >/dev/null 2>&1\n");
+        s.append("  fi\n");
+        s.append("fi\n");
         s.append("MISS=0\n");
         s.append("H=\"$D/rebirth_su\"\n");
         s.append("if [ -s \"$CACHE/rebirth_su\" ]; then\n");
