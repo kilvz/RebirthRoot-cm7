@@ -1,5 +1,33 @@
 # AGENTS.md — RebirthRoot-cm7
 
+## CRITICAL — DO NOT CHANGE (v1.4.29-fix1 stability + stealth invariants)
+
+The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detector, no banking-app root detection, no soft reboots). v1.4.29-fix9 restores its exact handoff/stealth behavior. **Every future update MUST preserve these invariants.** Do not change them without explicit user request and on-device validation:
+
+- **Hide mode must stay SUSFS by default.**
+  - `hardening_mode` defaults/resets to `susfs`, not `manual`.
+  - Never migrate existing installs to manual SELinux-label hide.
+  - Never clear, disable, or unload the SUSFS guard LKM or `sus_paths` before late-load/hardening.
+  - Auto hardening must load the bundled SUSFS guard LKM and add `sus_path /data/system/kazezygisk`.
+- **Keep the proven fix1 CM7 exploit binary.**
+  - `app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage_143466` must stay sha256 `662e9c0cda269f0d3d96febd74b864a033d5c02820a3f5dacebd1ceba58ab76f`.
+  - Do not replace it with the fix6 socket-holder/pid-marker binary (`f630e177...`).
+- **Do not add a socket holder.**
+  - No `socket_holder` / `rb_sock_holder` install, auto-move, `pwn_stage.pid`, or leftover files in `/data/local/tmp/rebirthroot/`.
+- **Do not add background root probing.**
+  - No repeated app-side `su`/`ksud` execution in the 2.5 s root-probe ticker (stealth/preview detection loops caused banking detection risk and overhead).
+- **Do not force-restart the KazeSU manager automatically.**
+  - No `am force-stop` / `am start` of `com.kazesu.manager*` during handoff, hardening, or late-load.
+  - Manual repair buttons are allowed, but must only run when the user taps them.
+- **Do not edit module files.**
+  - Never rewrite `/data/adb/modules/*/service.sh` or `--system-server-max-retry`.
+  - If `service.sh.rebirth-orig` exists from an older build, restore it and delete the backup.
+- **Do not modify module scopes/packages or add per-app/per-module workarounds.**
+- **Keep known-good LKM hashes unchanged** (KazeSU `5f4388...`, BakaSU `d82924...`, guard `7f037e...`), and keep v1.4.29's handoff path (standalone `/data/adb/ksud` late-load + SUSFS verification/retry).
+- **Do not add direct syscall-table wrappers** for `faccessat`/`faccessat2`/`fchownat`.
+- **Manual-only additions allowed:** Repair KazeZygisk button, Repair KazeSU manager button, beta reboot-request fix. None may alter normal handoff/hardening behavior.
+
+
 ## Status / canonical baseline
 
 - **Canonical known-good build: `v1.4.29-fix9-cm7` (versionCode 390).**
