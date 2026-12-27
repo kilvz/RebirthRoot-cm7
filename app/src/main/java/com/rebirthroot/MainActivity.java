@@ -1771,6 +1771,35 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void waitForKazeZygiskReady(String ksudPath, long handoffStart) {
+        // Do not reload the SUSFS guard LKM or relabel /data/system/kazezygisk
+        // while KazeZygisk is still injecting the running zygote/system_server.
+        // A module such as Vector reads/registers its bridge during that attach.
+        String script = SuManagerSupport.ksudPrelude(ksudPath)
+                + "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+                + "if echo \"$ST\" | grep -q '\"enabled\":false'; then echo KAZEZYGISK_WAIT_DISABLED; exit 0; fi\n"
+                + "i=0\n"
+                + "while [ $i -lt 150 ]; do\n"
+                + "  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+                + "  TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n"
+                + "  if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then\n"
+                + "    sleep 1\n"
+                + "    ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+                + "    TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n"
+                + "    if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then\n"
+                + "      echo KAZEZYGISK_WAIT_ACTIVE\n"
+                + "      break\n"
+                + "    fi\n"
+                + "  fi\n"
+                + "  sleep 0.2\n"
+                + "  i=$((i+1))\n"
+                + "done\n"
+                + "echo KAZEZYGISK_ATTACH_TRACERS=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n"
+                + "echo KAZEZYGISK_WAIT_DONE\n";
+        executeRootScriptStreaming(script, 35_000,
+                line -> appendHandoffLogLine(handoffStart, "zygisk", line), true);
+    }
+
     private boolean waitForLateMarker(String cacheDir, long timeoutMs, long handoffStart) {
         final File cacheMarker = new File(cacheDir, "rebirth_late/late-load-done");
         final long deadline = SystemClock.elapsedRealtime() + timeoutMs;
@@ -2206,6 +2235,12 @@ public class MainActivity extends AppCompatActivity {
                             "hardening skipped — late-load did not complete");
                     hardeningResult = "LATE_LOAD_FAILED";
                 } else if (loaded && doHardening) {
+                    if (kazeSu) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "waiting for KazeZygisk injection before hardening");
+                        waitForKazeZygiskReady(ksudPath, handoffStart);
+                        try { Thread.sleep(1_500); } catch (InterruptedException ignored) {}
+                    }
                     // Apply selected hide mode after late-load setup completed.
                     String hLabel = !kazeSu ? "generic hardening"
                             : ("manual".equals(hardeningMode)
