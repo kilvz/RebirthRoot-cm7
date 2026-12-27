@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -23,6 +24,7 @@ import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.util.TypedValue;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -85,6 +87,7 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityMainBinding b;
     private EngineManager engine;
+    private final EngineManager.Listener engineListener = this::onEngineUpdate;
     private SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService rootProbeExecutor = Executors.newSingleThreadExecutor();
@@ -100,6 +103,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean suRootAvailable;
     private boolean rootProbeActive;
     private boolean rebootRequested;
+    private long rebootAttempt;
+    private final Runnable rebootWatchdog = this::onRebootNotObserved;
     private boolean failedThisBoot;
     private final Runnable rootProbeTicker = new Runnable() {
         @Override
@@ -325,6 +330,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean diagnosticsRequested;
     private String selinuxState = "—";
     private AlertDialog suPickerDialog;
+    private final ExecutorService appPickerExecutor = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -384,7 +390,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        engine.setListener(this::onEngineUpdate);
+        engine.setListener(engineListener);
         renderAll();
     }
 
@@ -409,6 +415,18 @@ public class MainActivity extends AppCompatActivity {
         readinessActive = false;
         main.removeCallbacks(readinessTicker);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (engine != null) engine.clearListener(engineListener);
+        main.removeCallbacks(rootProbeTicker);
+        main.removeCallbacks(readinessTicker);
+        main.removeCallbacks(rootTerminalDraftRender);
+        main.removeCallbacks(rebootWatchdog);
+        if (suPickerDialog != null) suPickerDialog.dismiss();
+        appPickerExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private void setupDevice() {
@@ -961,9 +979,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void confirmUnrootAndReboot() {
+        if (rebootRequested) return;
         new AlertDialog.Builder(this)
                 .setTitle("Unroot & reboot?")
-                .setMessage("Reboot the phone and clear the in-memory root, loaded KernelSU module and permissive SELinux state.")                .setNegativeButton("Cancel", null)
+                .setMessage("Restart the phone. Live in-memory root normally clears on reboot, but persistent manager settings may remain.")
+                .setNegativeButton("Cancel", null)
                 .setPositiveButton("Unroot & Reboot", (dialog, which) -> performUnrootAndReboot())
                 .show();
     }
@@ -972,9 +992,39 @@ public class MainActivity extends AppCompatActivity {
         if (rebootRequested) return;
         rebootRequested = true;
         b.btnUnrootReboot.setEnabled(false);
-        b.btnUnrootReboot.setText("Rebooting…");
-        Toast.makeText(this, "Rebooting to clear root…", Toast.LENGTH_SHORT).show();
-        engine.rebootDevice();
+        b.btnUnrootReboot.setText("Requesting reboot…");
+        final long attempt = ++rebootAttempt;
+        main.removeCallbacks(rebootWatchdog);
+        main.postDelayed(rebootWatchdog, 35_000);
+        engine.rebootDevice(result -> {
+            if (isFinishing() || isDestroyed() || !rebootRequested || attempt != rebootAttempt) return;
+            if (result == RebootOutcome.REJECTED || result == RebootOutcome.UNAVAILABLE) {
+                resetRebootButton();
+                new AlertDialog.Builder(this)
+                        .setTitle("Automatic reboot unavailable")
+                        .setMessage("The available reboot request was denied or failed. Restart the phone using its system power menu.")
+                        .setPositiveButton("OK", null)
+                        .show();
+                return;
+            }
+            b.btnUnrootReboot.setText("Waiting for restart…");
+            main.removeCallbacks(rebootWatchdog);
+            main.postDelayed(rebootWatchdog, 12_000);
+        });
+    }
+
+    private void resetRebootButton() {
+        rebootRequested = false;
+        main.removeCallbacks(rebootWatchdog);
+        b.btnUnrootReboot.setEnabled(true);
+        b.btnUnrootReboot.setText("Unroot & Reboot");
+    }
+
+    private void onRebootNotObserved() {
+        if (!rebootRequested || isFinishing() || isDestroyed()) return;
+        resetRebootButton();
+        Toast.makeText(this, "Restart not confirmed. Use the system power menu if the phone is still running.",
+                Toast.LENGTH_LONG).show();
     }
 
     private void renderRootStatusCard() {
@@ -1145,8 +1195,11 @@ public class MainActivity extends AppCompatActivity {
         View content = LayoutInflater.from(this).inflate(R.layout.dialog_su_app_picker, null);
         EditText search = content.findViewById(R.id.appPickerSearch);
         ListView list = content.findViewById(R.id.appPickerList);
-        SuAppPickerAdapter adapter = new SuAppPickerAdapter(loadInstalledApps());
+        TextView status = content.findViewById(R.id.appPickerStatus);
+        SuAppPickerAdapter adapter = new SuAppPickerAdapter();
         list.setAdapter(adapter);
+        status.setText("Loading installed apps…");
+        status.setVisibility(View.VISIBLE);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1172,6 +1225,28 @@ public class MainActivity extends AppCompatActivity {
         });
         suPickerDialog = dialog;
         dialog.show();
+        appPickerExecutor.execute(() -> {
+            List<AppEntry> entries;
+            try {
+                entries = loadInstalledApps();
+            } catch (RuntimeException failure) {
+                main.post(() -> {
+                    if (suPickerDialog == dialog && dialog.isShowing() && !isDestroyed()) {
+                        status.setText("Could not load installed apps.");
+                    }
+                });
+                return;
+            }
+            main.post(() -> {
+                if (suPickerDialog != dialog || !dialog.isShowing() || isDestroyed()) return;
+                adapter.replaceEntries(entries, search.getText().toString());
+                if (entries.isEmpty()) {
+                    status.setText("No installed apps available.");
+                } else {
+                    status.setVisibility(View.GONE);
+                }
+            });
+        });
         Window window = dialog.getWindow();
         if (window != null) {
             int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
@@ -1184,13 +1259,22 @@ public class MainActivity extends AppCompatActivity {
         List<AppEntry> entries = new ArrayList<>();
         for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
             if (getPackageName().equals(ai.packageName)) continue;
-            CharSequence label = ai.loadLabel(pm);
-            String text = label == null ? "" : label.toString().trim();
-            if (text.isEmpty()) text = ai.packageName;
+            String text = ai.packageName;
+            try {
+                CharSequence label = ai.loadLabel(pm);
+                if (label != null && !label.toString().trim().isEmpty()) {
+                    text = label.toString().trim();
+                }
+            } catch (RuntimeException ignored) {
+                // An app may be removed or updated while the list is loading.
+            }
             entries.add(new AppEntry(ai, text));
         }
         Collator collator = Collator.getInstance(Locale.getDefault());
-        Collections.sort(entries, (a, b) -> collator.compare(a.label, b.label));
+        Collections.sort(entries, (a, b) -> {
+            int result = collator.compare(a.label, b.label);
+            return result != 0 ? result : a.info.packageName.compareTo(b.info.packageName);
+        });
         return entries;
     }
 
@@ -2709,33 +2793,44 @@ public class MainActivity extends AppCompatActivity {
     private static final class AppEntry {
         final ApplicationInfo info;
         final String label;
+        final String searchKey;
 
         AppEntry(ApplicationInfo info, String label) {
             this.info = info;
             this.label = label;
+            this.searchKey = AppSearch.key(label, info.packageName);
+        }
+    }
+
+    private static final class AppRow {
+        final ImageView icon;
+        final TextView name;
+        final TextView pkg;
+
+        AppRow(ImageView icon, TextView name, TextView pkg) {
+            this.icon = icon;
+            this.name = name;
+            this.pkg = pkg;
         }
     }
 
     private final class SuAppPickerAdapter extends BaseAdapter {
         private final List<AppEntry> all = new ArrayList<>();
         private final List<AppEntry> shown = new ArrayList<>();
-        SuAppPickerAdapter(List<AppEntry> entries) {
+        private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(48);
+
+        void replaceEntries(List<AppEntry> entries, String query) {
+            all.clear();
             all.addAll(entries);
-            shown.addAll(entries);
+            icons.evictAll();
+            filter(query);
         }
 
         void filter(String query) {
-            String q = query == null ? "" : query.trim().toLowerCase(Locale.getDefault());
+            String q = AppSearch.normalize(query);
             shown.clear();
-            if (q.isEmpty()) {
-                shown.addAll(all);
-            } else {
-                for (AppEntry entry : all) {
-                    if (entry.label.toLowerCase(Locale.getDefault()).contains(q)
-                            || entry.info.packageName.toLowerCase(Locale.ROOT).contains(q)) {
-                        shown.add(entry);
-                    }
-                }
+            for (AppEntry entry : all) {
+                if (AppSearch.matches(entry.searchKey, q)) shown.add(entry);
             }
             notifyDataSetChanged();
         }
@@ -2747,45 +2842,65 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             AppEntry entry = getItem(position);
-            LinearLayout row = new LinearLayout(MainActivity.this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(4), dp(8), dp(4), dp(8));
-            row.setMinimumHeight(dp(56));
-            TypedValue tv = new TypedValue();
-            getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
-            if (tv.resourceId != 0) row.setBackgroundResource(tv.resourceId);
+            AppRow holder;
+            if (convertView != null && convertView.getTag() instanceof AppRow) {
+                holder = (AppRow) convertView.getTag();
+            } else {
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(4), dp(8), dp(4), dp(8));
+                row.setMinimumHeight(dp(56));
+                TypedValue tv = new TypedValue();
+                getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+                if (tv.resourceId != 0) row.setBackgroundResource(tv.resourceId);
 
-            ImageView icon = new ImageView(MainActivity.this);
-            icon.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
-            icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            icon.setImageDrawable(entry.info.loadIcon(getPackageManager()));
-            row.addView(icon);
+                ImageView icon = new ImageView(MainActivity.this);
+                icon.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
+                icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                row.addView(icon);
 
-            LinearLayout texts = new LinearLayout(MainActivity.this);
-            texts.setOrientation(LinearLayout.VERTICAL);
-            texts.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            texts.setPadding(dp(12), 0, 0, 0);
+                LinearLayout texts = new LinearLayout(MainActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                texts.setPadding(dp(12), 0, 0, 0);
 
-            TextView name = new TextView(MainActivity.this);
-            name.setText(entry.label);
-            name.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
-            name.setTextSize(15);
-            name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            texts.addView(name);
+                TextView name = new TextView(MainActivity.this);
+                name.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_primary));
+                name.setTextSize(15);
+                name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                texts.addView(name);
 
-            TextView pkg = new TextView(MainActivity.this);
-            pkg.setText(entry.info.packageName);
-            pkg.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
-            pkg.setTextSize(11);
-            pkg.setSingleLine(true);
-            pkg.setEllipsize(TextUtils.TruncateAt.END);
-            texts.addView(pkg);
-            row.addView(texts);
-            return row;
+                TextView pkg = new TextView(MainActivity.this);
+                pkg.setTextColor(ContextCompat.getColor(MainActivity.this, R.color.text_secondary));
+                pkg.setTextSize(11);
+                pkg.setSingleLine(true);
+                pkg.setEllipsize(TextUtils.TruncateAt.END);
+                texts.addView(pkg);
+                row.addView(texts);
+                holder = new AppRow(icon, name, pkg);
+                row.setTag(holder);
+                convertView = row;
+            }
+
+            holder.name.setText(entry.label);
+            holder.pkg.setText(entry.info.packageName);
+            String key = entry.info.packageName;
+            try {
+                Drawable.ConstantState cached = icons.get(key);
+                Drawable icon = cached != null ? cached.newDrawable(getResources())
+                        : entry.info.loadIcon(getPackageManager());
+                if (cached == null && icon != null && icon.getConstantState() != null) {
+                    icons.put(key, icon.getConstantState());
+                }
+                holder.icon.setImageDrawable(icon);
+            } catch (RuntimeException ignored) {
+                holder.icon.setImageResource(R.drawable.ic_flame);
+            }
+            return convertView;
         }
     }
 

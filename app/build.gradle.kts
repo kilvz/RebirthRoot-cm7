@@ -1,6 +1,13 @@
 plugins {
-    id("com.android.application")
+    alias(libs.plugins.android.application)
 }
+
+val releaseSigning = mapOf(
+    "storeFile" to System.getenv("REBIRTH_RELEASE_KEYSTORE"),
+    "storePassword" to System.getenv("REBIRTH_RELEASE_STORE_PASSWORD"),
+    "keyAlias" to System.getenv("REBIRTH_RELEASE_KEY_ALIAS"),
+    "keyPassword" to System.getenv("REBIRTH_RELEASE_KEY_PASSWORD")
+)
 
 android {
     namespace = "com.rebirthroot"
@@ -10,13 +17,23 @@ android {
         applicationId = "com.rebirthroot"
         minSdk = 30
         targetSdk = 36
-        versionCode = 17
-        versionName = "v1.2"
+        versionCode = 383
+        versionName = "v1.4.29-fix1-beta.1-cm7"
 
-        // CI overrides these from the release tag or workflow inputs; local builds
-        // keep the defaults above so the ZIP is signed with the debug key.
+        // Local debug defaults only; releases require explicit, reviewed version inputs.
         System.getenv("REBIRTH_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
         System.getenv("REBIRTH_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
+    }
+
+    signingConfigs {
+        if (releaseSigning.values.all { !it.isNullOrBlank() }) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseSigning["storeFile"]))
+                storePassword = releaseSigning["storePassword"]
+                keyAlias = releaseSigning["keyAlias"]
+                keyPassword = releaseSigning["keyPassword"]
+            }
+        }
     }
 
     buildTypes {
@@ -24,7 +41,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
         }
     }
@@ -48,9 +65,20 @@ android {
 }
 
 dependencies {
-    implementation("androidx.appcompat:appcompat:1.7.1")
-    implementation("com.google.android.material:material:1.13.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.2.1")
+    implementation(libs.androidx.appcompat)
+    implementation(libs.material)
+    implementation(libs.androidx.constraintlayout)
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+}
+
+// Never apply the debug key to a release. The gate also requires independently
+// reviewed artifact digests and explicit version metadata.
+val validateReleaseInputs by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir)
+    commandLine("python3", "-m", "tools.check_release")
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(validateReleaseInputs)
 }

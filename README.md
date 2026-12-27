@@ -144,7 +144,7 @@ not root-only path fixes.
 
 ### After root
 
-- Root is **in memory only** and is cleared by a reboot.
+- Live in-memory root normally clears on reboot. Persistent manager configuration may remain.
 - `Shizuku access` may show “Shizuku ready (not needed while rooted)” after
   hand-off: the engine intentionally retires its Shizuku UserService to release
   `pwn_stage`. Shizuku is only needed again to run the exploit after a reboot.
@@ -179,8 +179,7 @@ cp exploit/root_payload app/src/main/assets/root_payload
 REBIRTH_VERSION_NAME=v1.4.29-cm7 REBIRTH_VERSION_CODE=342 ./gradlew :app:assembleRelease --no-daemon
 ```
 
-`app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
-and `REBIRTH_VERSION_CODE` override the version.
+Release inputs require reviewed binary digests, explicit versions and a signing identity with verified continuity.
 
 ## Releases
 

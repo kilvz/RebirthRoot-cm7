@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
 final class SuManagerSupport {
 
     static final String[] IDS = {
-            "auto", "bakasu", "kernelsu", "kazesu", "other"
+            "auto", "bakasu", "kernelsu", "kazesu", "next", "other"
     };
     static final String[] LABELS = {
             "Auto-detect",
