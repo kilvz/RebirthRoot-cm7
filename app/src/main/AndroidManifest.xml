@@ -10,6 +10,7 @@
         <package android:name="com.resukisu.resukisu" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="com.rifsxd.ksunext" />
+        <package android:name="com.kazesu.manager" />
     </queries>
 
     <application
