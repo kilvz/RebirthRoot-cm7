@@ -19,3 +19,11 @@ app/.cxx/
 # Build outputs - ship these as GitHub Release assets, not in git
 *.apk
 *.aab
+
+# Never commit signing material or local Python artifacts.
+*.jks
+*.keystore
+*.p12
+*.pfx
+__pycache__/
+*.py[cod]

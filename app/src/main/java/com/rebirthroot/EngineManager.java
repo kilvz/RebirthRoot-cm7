@@ -56,6 +56,8 @@ public final class EngineManager {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
+    private final ExecutorService rebootIo = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean rebootInFlight = new AtomicBoolean();
     private final Object stateLock = new Object();
     private final Shizuku.UserServiceArgs userServiceArgs;
 
@@ -179,9 +181,19 @@ public final class EngineManager {
         }
     }
 
+    /** Do not let a destroyed activity detach a newer activity's listener. */
+    public void clearListener(Listener value) {
+        if (listener == value) {
+            setListener(null);
+            main.removeCallbacks(pollRunnable);
+        }
+    }
+
     private void notifyUi() {
         Listener current = listener;
-        if (current != null) main.post(current::onEngineUpdate);
+        if (current != null) main.post(() -> {
+            if (listener == current) current.onEngineUpdate();
+        });
     }
 
     public boolean hasShizukuBinder() {
@@ -721,14 +733,53 @@ public final class EngineManager {
         });
     }
 
-    public void rebootDevice() {
+    /**
+     * Request only a normal device restart, never via the temporary root shell.
+     * A manager may deny the request. A sent request does not prove a reboot.
+     */
+    public void rebootDevice(java.util.function.Consumer<RebootOutcome> callback) {
+        if (!rebootInFlight.compareAndSet(false, true)) {
+            main.post(() -> callback.accept(RebootOutcome.UNCONFIRMED));
+            return;
+        }
         final IRebirthService current = service;
-        if (current == null) return;
-        io.execute(() -> {
-            try {
-                current.rebootDevice();
-            } catch (Throwable ignored) {
+        rebootIo.execute(() -> {
+            RebootOutcome result = null;
+            if (current != null) {
+                try {
+                    if (current.rebootDevice()) result = RebootOutcome.REQUESTED;
+                } catch (Exception disconnected) {
+                    // The device may already be shutting down. Do not dispatch twice.
+                    result = RebootOutcome.UNCONFIRMED;
+                }
             }
+            // Handoff deliberately retires the Shizuku service. A fixed reboot
+            // request can still be sent through the user's existing SU manager.
+            if (result == null) result = requestManagerReboot();
+            final RebootOutcome finalResult = result;
+            rebootInFlight.set(false);
+            main.post(() -> callback.accept(finalResult));
         });
+    }
+
+    private static RebootOutcome requestManagerReboot() {
+        Process process = null;
+        try {
+            process = new ProcessBuilder("/system/bin/su", "-c", "/system/bin/reboot")
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File("/dev/null"))
+                    .start();
+            if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) {
+                return RebootOutcome.UNCONFIRMED;
+            }
+            return RebootOutcome.fromExitCode(process.exitValue());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return RebootOutcome.UNCONFIRMED;
+        } catch (Exception unavailable) {
+            return RebootOutcome.UNAVAILABLE;
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
     }
 }

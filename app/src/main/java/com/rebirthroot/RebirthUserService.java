@@ -57,8 +57,13 @@ public class RebirthUserService extends IRebirthService.Stub {
     @Override
     public boolean rebootDevice() {
         try {
-            new ProcessBuilder("/system/bin/sh", "-c", "reboot").start();
-            return true;
+            Process reboot = new ProcessBuilder("/system/bin/reboot")
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File("/dev/null"))
+                    .start();
+            // A pending reboot request is not proof that the device restarted.
+            if (!reboot.waitFor(4, TimeUnit.SECONDS)) return true;
+            return reboot.exitValue() == 0;
         } catch (Throwable t) {
             return false;
         }
