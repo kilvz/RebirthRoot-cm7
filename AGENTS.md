@@ -2,7 +2,7 @@
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix4-cm7` (versionCode 385).**
+- **Canonical known-good build: `v1.4.29-fix5-cm7` (versionCode 386).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -18,7 +18,7 @@
 - Root manager in use: KazeSU (`com.kazesu.manager`, `v1.0.2` base)
 - Zygisk: KazeZygisk built into KazeSU; Vector/LSPosed module installed by user.
 
-## What v1.4.29-fix1/fix2/fix3/fix4 change over v1.4.29
+## What v1.4.29-fix1/fix2/fix3/fix4/fix5 change over v1.4.29
 
 Only handoff reliability, no kernel/timing/Zygisk changes:
 
@@ -48,6 +48,10 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Preload clears/unloads any stale SUSFS guard + `sus_paths` before late-load/bootstrap.
    - Vector diagnosis showed first rearm failed with `dlopen failed: /data/system/kazezygisk/lib64/libkazezygisk.so not found`; SUSFS `sus_path` was hiding the workdir from zygote/system_server before injection, leaving Vector unloaded. Manual label hides from untrusted apps without blocking zygote/system_server.
 
+7. **Repair KazeZygisk enhanced (fix5)**
+   - Before rearm it disables/clears SUSFS `sus_paths`, unloads the guard LKM, temporarily labels `/data/system/kazezygisk` `system_file` so zygote/system_server can dlopen `libkazezygisk.so`, then restores `keystore_data_file` after success.
+   - Prints recent `zygisk-core64` hook lines and reports `KAZEZYGISK_HOOK_PLT_FAILURE_DETECTED` if `HookContext::hook_plt failed` appears.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -76,8 +80,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=385 \
-REBIRTH_VERSION_NAME=v1.4.29-fix4-cm7 \
+REBIRTH_VERSION_CODE=386 \
+REBIRTH_VERSION_NAME=v1.4.29-fix5-cm7 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -89,7 +93,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 385 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 386 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -117,7 +121,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix4/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix5/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -182,8 +186,9 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix4.apk` — latest fixed build (fix4 avoids SUSFS path hide before KazeZygisk/Vector loads).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix3.apk` — previous fix build (Repair KazeZygisk button).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix5.apk` — latest fixed build (enhanced Repair KazeZygisk clears SUSFS/reports hook_plt).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix4.apk` — previous fix build (avoid SUSFS path hide before KazeZygisk/Vector loads).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix3.apk` — older fix build (Repair KazeZygisk button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix2.apk` — older fix build (KazeZygisk attach wait).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix1.apk` — older fix build.
 - `/home/sppg-wasian/tmp/kaze-up` — KazeSU source fork working tree (`kernel/` LKMs etc.) if kernel modules ever need rebuilding.
