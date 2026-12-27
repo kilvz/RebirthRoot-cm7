@@ -129,16 +129,6 @@ public class RebirthUserService extends IRebirthService.Stub {
     }
 
     @Override
-    public int getPwnPid() {
-        String marker = readText("/data/local/tmp/rebirthroot/pwn_stage.pid", 64).trim();
-        try {
-            return Integer.parseInt(marker);
-        } catch (Throwable ignored) {
-            return -1;
-        }
-    }
-
-    @Override
     public String runSuCommand(String command) {
         if (command == null || command.isEmpty()) return "SU_EMPTY";
         StringBuilder out = new StringBuilder();
@@ -202,15 +192,6 @@ public class RebirthUserService extends IRebirthService.Stub {
             if (!exploit.isFile() || !payload.isFile()) return false;
             if (!exploit.canExecute()) chmodExecutable(exploitPath);
             if (!exploit.canExecute()) return false;
-
-            // A previous boot's root-held socket marker and pwn_stage pid must not
-            // make the new session look active before the exploit starts.
-            for (String stale : new String[]{
-                    "/data/local/tmp/rebirthroot/socket_holder.active",
-                    "/data/local/tmp/rebirthroot/socket_holder.error",
-                    "/data/local/tmp/rebirthroot/pwn_stage.pid"}) {
-                try { new File(stale).delete(); } catch (Throwable ignored) {}
-            }
 
             synchronized (logBuffer) {
                 logBuffer.setLength(0);

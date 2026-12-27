@@ -2,7 +2,7 @@
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix8-cm7` (versionCode 389).**
+- **Canonical known-good build: `v1.4.29-fix9-cm7` (versionCode 390).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -76,6 +76,16 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Root cause recurrence: module `service.sh` scripts run during late-load and can call `ctl.restart zygote` when a Zygisk daemon's bridge handshake is not ready (e.g., Vector `--system-server-max-retry=3`), soft-rebooting Android just as KazeSU opens.
    - `buildPreloadKernelsuScript` now generically scans `/data/adb/modules/*/service.sh` before late-load and rewrites `--system-server-max-retry=[1-9]` to `--system-server-max-retry=0`, keeping one `service.sh.rebirth-orig` backup. Logs `LATE_RESTART_GUARD_PATCHED=<file>`. Idempotent and not app-specific.
 
+13. **fix9 rollback / recovery (canonical)**
+   - fix4–fix8 caused on-device regressions: soft reboots after KazeSU handoff and banking-app root detection. fix9 restores the exact **v1.4.29-fix1** handoff/stealth path:
+     - SUSFS default hide mode (guard LKM + `sus_path /data/system/kazezygisk`), no manual-mode default/preload clearing
+     - proven fix1 CM7 `pwn_stage_143466` binary (no socket holder, no pid marker)
+     - no fix2 KazeZygisk attach wait, no forced KazeSU manager restarts, no repeated app-side `su`/`ksud` stealth probing, no module `service.sh` max-retry rewrite
+   - One-time prefs migration `hardening_mode_reset_1429fix9` forces `hardening_mode=susfs`.
+   - Preload restores any `service.sh.rebirth-orig` left by fix8 and deletes leftover fix6 socket-holder files from `/data/local/tmp/rebirthroot/`.
+   - Keeps only manual KazeSU-only buttons (Repair KazeZygisk, Repair KazeSU manager) and the manual reboot-request fix.
+   - **Do not reintroduce fix4 manual-hide default, fix6 socket holder, fix7 automatic manager restarts/probing, or fix8 service.sh edits on v1.4.29.**
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -96,8 +106,8 @@ Do not replace these with the newer direct-hook LKMs from v1.4.63+.
 - **Do not add direct syscall-table wrappers for `faccessat`/`faccessat2`/`fchownat`.**
   - v1.4.63+ did this to keep Big Brother kprobes and Duck timing clean, but valid-arg timing became asymmetric (`faccessat` ~24 ticks vs `fchownat` ~18) and banking apps still crashed.
   - v1.4.29's KazeSU LKM uses allowlist-filtered sucompat behavior and stays Duck-clean without direct wrappers in the app path.
-- **Do not modify Big Brother/Vector scopes or disable packages automatically.** Per-app/per-module workarounds were rejected by the user.
-- **Vector v2.2 late-load soft reboot:** its `service.sh` uses `--system-server-max-retry=3`, which can call `ctl.restart zygote` when late-load bridge is not ready. The generic `--system-server-max-retry=N` -> `0` pin is now included in fix8 (ported from v1.4.67) after the soft reboot recurred on device; keep it enabled.
+- **Do not modify Big Brother/Vector scopes or disable packages automatically.** Per-app/per-module workarounds were rejected by the user. Also avoid app-side root-visible artifacts (socket holder), repeated background `su` probes, forced manager restarts, or module file edits because they can trigger banking detection/soft reboot regressions.
+- **Vector v2.2 late-load soft reboot:** fix8 temporarily pinned module `service.sh` `--system-server-max-retry=N` to `0`, but fix9 reverted that after fix1 was confirmed stable; fix9 restores any `.rebirth-orig` backups. Do not re-apply fix8 changes without explicit approval and fresh logs.
 - **Do not run SUSFS hardening when late-load failed.** The screenshot bug was: `libksud.so` execution denied → late-load RC=126 → marker timeout → app still entered SUSFS hardening.
 - **Do not execute manager library from `/data/app` via `su` as the primary path.** Use `/data/adb/ksud`.
 
@@ -108,8 +118,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=389 \
-REBIRTH_VERSION_NAME=v1.4.29-fix8-cm7 \
+REBIRTH_VERSION_CODE=390 \
+REBIRTH_VERSION_NAME=v1.4.29-fix9-cm7 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -121,7 +131,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 389 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 390 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -149,7 +159,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix8/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix9/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -214,7 +224,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix8.apk` — latest fixed build (late-load soft reboot guard: pin module service.sh max-retry to 0).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix9.apk` — latest fixed build (rollback to fix1 SUSFS/stealth/handoff; manual repair + reboot fix only).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix8.apk` — regressed build (do not use).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix7.apk` — previous fix build (KazeSU stealth/preview detection + repair button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix6.apk` — previous fix build (reboot fix, keep-root-alive socket holder, root-assignment reset after reboot).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix5.apk` — previous fix build (enhanced Repair KazeZygisk clears SUSFS/reports hook_plt).

@@ -18,5 +18,4 @@ interface IRebirthService {
     boolean isPwnStageAlive() = 14;
     float getLoad1() = 15;
     String runShellCommand(String command) = 16;
-    int getPwnPid() = 17;
 }
