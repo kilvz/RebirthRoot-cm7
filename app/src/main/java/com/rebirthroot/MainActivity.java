@@ -99,6 +99,10 @@ public class MainActivity extends AppCompatActivity {
     private long lastRootProbeAt;
     private String rootStatusDetail = "Detecting root status";
     private boolean suRootAvailable;
+    /** KazeSU stealth hides the manager flag from KazeSU app itself (preview mode). */
+    private boolean kazeSuStealthEnabled;
+    /** KazeSU app started before stealth was disabled and still shows preview mode. */
+    private boolean kazeSuManagerStale;
     private boolean rootProbeActive;
     private boolean rebootRequested;
     private long rebootAttempt;
@@ -193,7 +197,8 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" susfs module remove >/dev/null 2>&1\n");
         s.append("\"$KSUD\" susfs unload >/dev/null 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
-        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
+        s.append("ST_BEFORE=$(cat /data/adb/ksu/stealth 2>/dev/null)\n");
+        s.append("if [ \"$ST_BEFORE\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
@@ -223,6 +228,14 @@ public class MainActivity extends AppCompatActivity {
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
         s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("if [ \"$ST_BEFORE\" = \"1\" ]; then\n");
+        s.append("  PKG=$(awk '$1 ~ /^com\\.kazesu\\.manager/ {print $1; exit}' /data/system/packages.list 2>/dev/null)\n");
+        s.append("  if [ -n \"$PKG\" ]; then\n");
+        s.append("    am force-stop \"$PKG\" >/dev/null 2>&1\n");
+        s.append("    am start -n \"$PKG/com.kazesu.manager.ui.MainActivity\" >/dev/null 2>&1\n");
+        s.append("    echo \"kaze_manager_restarted=$PKG\"\n");
+        s.append("  fi\n");
+        s.append("fi\n");
         s.append("echo HARDEN_DONE\n");
         return s.toString();
     }
@@ -261,7 +274,8 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" susfs status 2>&1\n");
         s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
-        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
+        s.append("ST_BEFORE=$(cat /data/adb/ksu/stealth 2>/dev/null)\n");
+        s.append("if [ \"$ST_BEFORE\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
@@ -291,6 +305,14 @@ public class MainActivity extends AppCompatActivity {
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
         s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("if [ \"$ST_BEFORE\" = \"1\" ]; then\n");
+        s.append("  PKG=$(awk '$1 ~ /^com\\.kazesu\\.manager/ {print $1; exit}' /data/system/packages.list 2>/dev/null)\n");
+        s.append("  if [ -n \"$PKG\" ]; then\n");
+        s.append("    am force-stop \"$PKG\" >/dev/null 2>&1\n");
+        s.append("    am start -n \"$PKG/com.kazesu.manager.ui.MainActivity\" >/dev/null 2>&1\n");
+        s.append("    echo \"kaze_manager_restarted=$PKG\"\n");
+        s.append("  fi\n");
+        s.append("fi\n");
         s.append("echo SUSFS_HARDEN_DONE\n");
         return s.toString();
     }
@@ -642,6 +664,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnExploitAnyway.setOnClickListener(v -> confirmExploitAnyway());
         b.btnReduceLoad.setOnClickListener(v -> reduceCpuLoad());
         b.btnHandoffRoot.setOnClickListener(v -> assignRootToManager());
+        b.btnRepairKazeSu.setOnClickListener(v -> repairKazeSuManager());
         b.btnSocketHolder.setOnClickListener(v -> requestSocketHolder());
         b.btnTerminalBack.setOnClickListener(v -> showHome());
         b.btnDone.setOnClickListener(v -> {
@@ -1082,6 +1105,42 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Returns bit 1 when KazeSU stealth is enabled, bit 2 when the KazeSU
+     * manager process predates the last stealth disable (so it is stuck in
+     * preview mode with cached isManager=false). -1 means probe failed.
+     */
+    private int probeKazeSuPreviewState(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return -1;
+        String script = "PKG=" + SuManagerSupport.shellQuote(pkg) + "\n"
+                + "S=$(cat /data/adb/ksu/stealth 2>/dev/null | tr -d '\\r\\n')\n"
+                + "KST=0\n"
+                + "KSUD=/data/adb/ksud\n"
+                + "[ -x \"$KSUD\" ] || KSUD=/data/adb/ksu/bin/ksud\n"
+                + "if [ -x \"$KSUD\" ] && \"$KSUD\" stealth status 2>/dev/null | grep -q '^enabled$'; then KST=1; fi\n"
+                + "STALE=0\n"
+                + "PID=$(pidof \"$PKG\" 2>/dev/null | tr ' ' '\\n' | head -1)\n"
+                + "if [ \"$S\" = \"0\" ] && [ -n \"$PID\" ] && [ -r /data/adb/ksu/stealth ]; then\n"
+                + "  FM=$(stat -c %Y /data/adb/ksu/stealth 2>/dev/null)\n"
+                + "  ST=$(awk '{print $22}' /proc/$PID/stat 2>/dev/null)\n"
+                + "  UP=$(cut -d. -f1 /proc/uptime 2>/dev/null)\n"
+                + "  NOW=$(date +%s)\n"
+                + "  if [ -n \"$FM\" ] && [ -n \"$ST\" ] && [ -n \"$UP\" ]; then\n"
+                + "    PSTART=$((NOW - UP + ST / 100))\n"
+                + "    if [ \"$FM\" -gt \"$PSTART\" ]; then STALE=1; fi\n"
+                + "  fi\n"
+                + "fi\n"
+                + "echo \"KAZE_STATE=$S KSTATE=$KST STALE=$STALE\"\n";
+        String out = runSuDirect(script, 1500);
+        if (out == null || out.contains("SU_ERROR:") || out.contains("SU_TIMEOUT")) {
+            return -1;
+        }
+        int flags = 0;
+        if (out.contains("KAZE_STATE=1") || out.contains("KSTATE=1")) flags |= 1;
+        if (out.contains("STALE=1")) flags |= 2;
+        return flags;
+    }
+
     private void requestRootStatusProbe() {
         long now = SystemClock.uptimeMillis();
         if (rootProbeInFlight || now - lastRootProbeAt < 1200) return;
@@ -1100,6 +1159,23 @@ public class MainActivity extends AppCompatActivity {
                 suRoot = SuManagerSupport.probeSuRoot();
             }
             live = live || suRoot;
+            String probePkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+            boolean kazeSelected = SuManagerSupport.managerKind(probePkg)
+                    == SuManagerSupport.ManagerKind.KAZESU;
+            boolean stealthNow = false;
+            boolean staleNow = false;
+            if (kazeSelected && ksu) {
+                int previewState = probeKazeSuPreviewState(probePkg);
+                if (previewState >= 0) {
+                    stealthNow = (previewState & 1) != 0;
+                    staleNow = (previewState & 2) != 0;
+                } else {
+                    stealthNow = kazeSuStealthEnabled;
+                    staleNow = kazeSuManagerStale;
+                }
+            }
+            final boolean kazeStealthNow = stealthNow;
+            final boolean kazeStaleNow = staleNow;
             boolean sticky = rootSticky || (rootConfirmed && !engine.isQuarantined());
             // A sticky flag bridges the brief service retire during handoff. It
             // must not survive a reboot/root loss, otherwise the handoff card
@@ -1134,15 +1210,21 @@ public class MainActivity extends AppCompatActivity {
                     rootConfirmed = false;
                     suRootAvailable = false;
                     pwnStageAlive = false;
+                    kazeSuStealthEnabled = false;
+                    kazeSuManagerStale = false;
                     lastHandoffDurationMs = -1;
                     engine.resetRootAssignmentState();
                 }
                 boolean changed = !rootProbeStarted || rooted != rootDetected
-                        || !detail.equals(rootStatusDetail);
+                        || !detail.equals(rootStatusDetail)
+                        || kazeStealthNow != kazeSuStealthEnabled
+                        || kazeStaleNow != kazeSuManagerStale;
                 rootProbeStarted = true;
                 rootDetected = rooted;
                 suRootAvailable = suRootNow;
                 rootStatusDetail = detail;
+                kazeSuStealthEnabled = kazeStealthNow;
+                kazeSuManagerStale = kazeStaleNow;
                 if (changed && b != null) renderAll();
             });
         });
@@ -1208,6 +1290,10 @@ public class MainActivity extends AppCompatActivity {
         // in-memory session means the module is already owned by the backend.
         if (ksuActive) {
             status += "  •  module loaded";
+            if (SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU
+                    && (kazeSuStealthEnabled || kazeSuManagerStale)) {
+                status += "  •  KazeSU preview mode";
+            }
         } else if (rootDetected && pkg != null) {
             status += "  •  tap Assign root to load the module";
         }
@@ -1548,7 +1634,13 @@ public class MainActivity extends AppCompatActivity {
     private void renderSteps() {
         boolean readyDone = rootDetected || readyToExploit;
         boolean exploitDone = rootDetected;
-        boolean handoffDone = rootDetected && engine.isKernelSuLoaded();
+        String stepPkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        boolean stepKazeSu = SuManagerSupport.managerKind(stepPkg)
+                == SuManagerSupport.ManagerKind.KAZESU;
+        boolean stepKazeSuPreview = stepKazeSu
+                && (kazeSuStealthEnabled || kazeSuManagerStale);
+        boolean handoffDone = rootDetected && engine.isKernelSuLoaded()
+                && !stepKazeSuPreview;
         DeviceProfile profile = DeviceProfile.current();
         boolean exploitAllowed = profile != null && profile.supportsMethod(rootMethod.id);
         boolean waitGated = rootMethod.requiresBootSettle;
@@ -1574,7 +1666,8 @@ public class MainActivity extends AppCompatActivity {
                         : (runActive ? "Running" : "Waiting")));
         applyStep(b.step4Badge, b.step4State, number, true, handoffDone,
                 rootLive && !handoffDone,
-                handoffDone ? "Assigned" : (rootLive ? "Ready" : "Waiting"));
+                handoffDone ? "Assigned" : (rootLive
+                        ? (stepKazeSuPreview ? "Preview mode" : "Ready") : "Waiting"));
     }
 
     private void applyStep(TextView badge, TextView state, int[] number,
@@ -1716,7 +1809,9 @@ public class MainActivity extends AppCompatActivity {
         String label = pkg == null ? "No SU manager selected"
                 : SuManagerSupport.packageLabel(pkg);
         boolean loaded = engine.isKernelSuLoaded();
-        boolean assigned = rootDetected && (loaded || suRootAvailable);
+        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
+        boolean kazeSuPreview = kazeSu && (kazeSuStealthEnabled || kazeSuManagerStale);
+        boolean assigned = rootDetected && (loaded || suRootAvailable) && !kazeSuPreview;
         String status;
         String detail;
         boolean canAssign = false;
@@ -1731,6 +1826,11 @@ public class MainActivity extends AppCompatActivity {
         } else if (!rootDetected) {
             status = "Root required";
             detail = "Run Exploit first, then assign the root session to " + label + ".";
+        } else if (kazeSuPreview && (loaded || suRootAvailable)) {
+            status = "KazeSU cannot see its kernel";
+            detail = kazeSuStealthEnabled
+                    ? "KazeSU stealth mode hides the kernel from the KazeSU app (Not installed / preview mode). Tap Repair KazeSU manager to disable stealth and restart the manager."
+                    : "KazeSU started before stealth was disabled and still shows Not installed / preview mode. Tap Repair KazeSU manager to restart it.";
         } else if (assigned) {
             status = "Root assigned";
             detail = label + " is managing the active root session."
@@ -1750,7 +1850,6 @@ public class MainActivity extends AppCompatActivity {
         }
         b.handoffStatus.setText(status);
         b.handoffDetail.setText(detail);
-        boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         if (b.switchAutoHardening.isChecked() != autoHardening) {
             b.switchAutoHardening.setChecked(autoHardening);
         }
@@ -1771,6 +1870,11 @@ public class MainActivity extends AppCompatActivity {
             b.btnHandoffRoot.setText("Assign root");
         }
         b.btnHandoffRoot.setEnabled(canAssign && !handoffInProgress && !assigned);
+        boolean showRepairKazeSu = kazeSu && rootDetected
+                && (loaded || suRootAvailable);
+        b.btnRepairKazeSu.setVisibility(showRepairKazeSu ? View.VISIBLE : View.GONE);
+        b.btnRepairKazeSu.setEnabled(showRepairKazeSu && !handoffInProgress
+                && !hardeningBusy);
     }
 
     private void renderHardeningCard() {
@@ -2201,6 +2305,69 @@ public class MainActivity extends AppCompatActivity {
                 "KazeZygisk repaired", script, 45_000);
     }
 
+    private String buildKazeSuRepairScript(String pkg, String ksudPath) {
+        return SuManagerSupport.ksudPrelude(ksudPath)
+                + "if [ -z \"$KSUD\" ]; then echo KAZE_REPAIR_NO_KSUD; exit 0; fi\n"
+                + "PKG=" + SuManagerSupport.shellQuote(pkg) + "\n"
+                + "echo '## before'\n"
+                + "\"$KSUD\" stealth status 2>&1 || true\n"
+                + "echo \"stealth_file_before=$(cat /data/adb/ksu/stealth 2>/dev/null)\"\n"
+                + "if \"$KSUD\" stealth status 2>&1 | grep -qi unsupported; then\n"
+                + "  echo KAZE_REPAIR_STEALTH_UNSUPPORTED\n"
+                + "fi\n"
+                + "echo '## disable stealth'\n"
+                + "\"$KSUD\" stealth disable 2>&1 || true\n"
+                + "if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then\n"
+                + "  printf '0' > /data/adb/ksu/stealth 2>/dev/null\n"
+                + "  chmod 644 /data/adb/ksu/stealth 2>/dev/null\n"
+                + "  echo KAZE_STEALTH_FILE_FORCED_0\n"
+                + "fi\n"
+                + "echo \"stealth_file_after=$(cat /data/adb/ksu/stealth 2>/dev/null)\"\n"
+                + "echo '## status'\n"
+                + "\"$KSUD\" stealth status 2>&1 || true\n"
+                + "\"$KSUD\" feature set selinux_hide 1 2>&1 || true\n"
+                + "\"$KSUD\" feature save >/dev/null 2>&1 || true\n"
+                + "echo '## kernel info'\n"
+                + "\"$KSUD\" debug info 2>&1 || true\n"
+                + "echo '## restart manager'\n"
+                + "am force-stop \"$PKG\" 2>&1 || true\n"
+                + "sleep 1\n"
+                + "am start -n \"$PKG/com.kazesu.manager.ui.MainActivity\" 2>&1 || true\n"
+                + "sleep 1\n"
+                + "echo '## post-check'\n"
+                + "\"$KSUD\" stealth status 2>&1 || true\n"
+                + "echo \"stealth_file_final=$(cat /data/adb/ksu/stealth 2>/dev/null)\"\n"
+                + "if \"$KSUD\" stealth status 2>/dev/null | grep -q '^enabled$'; then\n"
+                + "  echo KAZE_REPAIR_STEALTH_STILL_ENABLED\n"
+                + "else\n"
+                + "  echo KAZE_REPAIR_STEALTH_DISABLED\n"
+                + "fi\n"
+                + "echo KAZE_REPAIR_DONE\n";
+    }
+
+    private void repairKazeSuManager() {
+        if (hardeningBusy) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        if (SuManagerSupport.managerKind(pkg) != SuManagerSupport.ManagerKind.KAZESU) {
+            Toast.makeText(this, "KazeSU repair is available for KazeSU only",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
+        String script = buildKazeSuRepairScript(pkg, ksudPath);
+        runHardeningScript("Repair KazeSU manager", "KAZE_REPAIR_DONE",
+                "KazeSU manager repaired", script, 45_000);
+        main.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            requestRootStatusProbe();
+            renderAll();
+        }, 6000);
+    }
+
     private String buildKazeZygiskEnsureScript(String ksudPath) {
         // Only turn KazeZygisk on when it is actually disabled. If it is already
         // enabled, late-load already ran bootstrap/rearm; calling `on` again
@@ -2343,7 +2510,13 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Select an installed SU manager first", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (engine.isKernelSuLoaded()) return;
+        if (engine.isKernelSuLoaded()) {
+            if (SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU
+                    && (kazeSuStealthEnabled || kazeSuManagerStale)) {
+                repairKazeSuManager();
+            }
+            return;
+        }
         final String label = SuManagerSupport.packageLabel(pkg);
         final String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
         final String cacheDir = getCacheDir().getAbsolutePath();

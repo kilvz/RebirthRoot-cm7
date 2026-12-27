@@ -758,6 +758,21 @@
                                         android:textSize="14sp"
                                         app:cornerRadius="14dp"
                                         app:strokeColor="@color/btn_danger_stroke" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btnRepairKazeSu"
+                                        style="@style/Widget.Material3.Button.OutlinedButton"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:minHeight="44dp"
+                                        android:text="Repair KazeSU manager (disable stealth + restart)"
+                                        android:textAllCaps="false"
+                                        android:textColor="@color/text_primary"
+                                        android:textSize="13sp"
+                                        android:visibility="gone"
+                                        app:cornerRadius="14dp"
+                                        app:strokeColor="@color/stroke" />
                                 </LinearLayout>
                             </com.google.android.material.card.MaterialCardView>
                         </LinearLayout>

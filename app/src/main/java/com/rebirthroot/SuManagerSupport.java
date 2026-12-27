@@ -312,6 +312,13 @@ final class SuManagerSupport {
         s.append("fi\n");
         s.append("RC=0\n");
         s.append("\"$H\" insmod \"$PATCHED\" allow_shell=1 2>&1 || RC=$?\n");
+        // Clear KazeSU stealth as soon as the module is loaded so the manager
+        // restarted by late-load does not open in preview mode ("Not installed").
+        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then\n");
+        s.append("  KS=/data/adb/ksud\n");
+        s.append("  [ -x \"$KS\" ] || KS=/data/adb/ksu/bin/ksud\n");
+        s.append("  [ -x \"$KS\" ] && \"$KS\" stealth disable >/dev/null 2>&1 || true\n");
+        s.append("fi\n");
         s.append("echo REBIRTH_SU_PATCHED_RC=$RC\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
@@ -346,6 +353,11 @@ final class SuManagerSupport {
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
         s.append("PKG=").append(selectedPackage).append('\n');
         s.append("RC=0\n");
+        // Disable KazeSU stealth before late-load restarts the manager so the
+        // fresh manager process sees the kernel as installed instead of preview mode.
+        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then\n");
+        s.append("  \"$EXEC\" stealth disable >/dev/null 2>&1 || true\n");
+        s.append("fi\n");
         if (knownManager) {
             // Let the manager's late-load restart/open its own app, but do not
             // block on its UI process; the app polls the cache marker itself.
@@ -362,6 +374,12 @@ final class SuManagerSupport {
             s.append("fi\n");
         }
         s.append("echo REBIRTH_SU_LATE_RC=$RC\n");
+        s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" = \"1\" ]; then\n");
+        s.append("  \"$EXEC\" stealth disable >/dev/null 2>&1 || true\n");
+        s.append("  am force-stop \"$PKG\" >/dev/null 2>&1 || true\n");
+        s.append("  am start -n \"$PKG/com.kazesu.manager.ui.MainActivity\" >/dev/null 2>&1 || true\n");
+        s.append("  echo KAZE_STEALTH_DISABLED_AFTER_LATE_LOAD\n");
+        s.append("fi\n");
         s.append("if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then echo REBIRTH_SU_LOADED; fi\n");
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();

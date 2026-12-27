@@ -2,7 +2,7 @@
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix6-cm7` (versionCode 387).**
+- **Canonical known-good build: `v1.4.29-fix7-cm7` (versionCode 388).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -18,7 +18,7 @@
 - Root manager in use: KazeSU (`com.kazesu.manager`, `v1.0.2` base)
 - Zygisk: KazeZygisk built into KazeSU; Vector/LSPosed module installed by user.
 
-## What v1.4.29-fix1..fix6 change over v1.4.29
+## What v1.4.29-fix1..fix7 change over v1.4.29
 
 Only handoff reliability, no kernel/timing/Zygisk changes:
 
@@ -67,6 +67,11 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Persists boot wall-clock identity (`last_boot_wall`) and clears rootConfirmed/rootSticky/suRootAvailable/handoff state on a new boot.
    - Root probe clears a sticky root session when no live root transport answers outside active exploit/handoff, resets cached EngineManager KSU/holder state, and allows Assign root again once a fresh root session exists.
 
+11. **KazeSU stealth/preview-mode detection + repair (fix7)**
+   - KazeSU stealth (`/data/adb/ksu/stealth=1`) hides `KSU_GET_INFO_FLAG_MANAGER` from the KazeSU app itself, making it show "Not installed" / preview mode while root works. It persists across sessions and late-load restarts the manager before hardening disables stealth, so the manager can cache `isManager=false` even after stealth is turned off.
+   - Handoff disables KazeSU stealth immediately after module load (`buildModuleLoadScript`) and before/after late-load manager restart (`buildLateLoadScript`); manual/SUSFS hardening restarts the KazeSU manager if it disabled stealth.
+   - Root probe now detects stealth enabled (`ksud stealth status` or file) OR a manager process started before stealth was disabled (stale preview). Handoff card/step card show **KazeSU cannot see its kernel** / **Preview mode** instead of **Root assigned**, and expose a KazeSU-only **Repair KazeSU manager (disable stealth + restart)** button that runs `ksud stealth disable`, verifies/forces the file to `0`, keeps `selinux_hide`, force-stops and reopens `com.kazesu.manager.ui.MainActivity`.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -99,8 +104,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=387 \
-REBIRTH_VERSION_NAME=v1.4.29-fix6-cm7 \
+REBIRTH_VERSION_CODE=388 \
+REBIRTH_VERSION_NAME=v1.4.29-fix7-cm7 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -112,7 +117,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 387 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 388 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -140,7 +145,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix6/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix7/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -205,7 +210,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix6.apk` — latest fixed build (reboot fix, keep-root-alive socket holder, root-assignment reset after reboot).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix7.apk` — latest fixed build (KazeSU stealth/preview detection + repair button).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix6.apk` — previous fix build (reboot fix, keep-root-alive socket holder, root-assignment reset after reboot).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix5.apk` — previous fix build (enhanced Repair KazeZygisk clears SUSFS/reports hook_plt).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix4.apk` — previous fix build (avoid SUSFS path hide before KazeZygisk/Vector loads).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix3.apk` — older fix build (Repair KazeZygisk button).
