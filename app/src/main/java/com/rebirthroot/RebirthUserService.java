@@ -57,8 +57,13 @@ public class RebirthUserService extends IRebirthService.Stub {
     @Override
     public boolean rebootDevice() {
         try {
-            new ProcessBuilder("/system/bin/sh", "-c", "reboot").start();
-            return true;
+            Process reboot = new ProcessBuilder("/system/bin/reboot")
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File("/dev/null"))
+                    .start();
+            // A pending reboot request is not proof that the device restarted.
+            if (!reboot.waitFor(4, TimeUnit.SECONDS)) return true;
+            return reboot.exitValue() == 0;
         } catch (Throwable t) {
             return false;
         }
@@ -121,6 +126,16 @@ public class RebirthUserService extends IRebirthService.Stub {
         if (command == null || command.isEmpty()) return "SHELL_EMPTY";
         if (command.length() > 16384) return "SHELL_TOO_LONG";
         return runCommand(command);
+    }
+
+    @Override
+    public int getPwnPid() {
+        String marker = readText("/data/local/tmp/rebirthroot/pwn_stage.pid", 64).trim();
+        try {
+            return Integer.parseInt(marker);
+        } catch (Throwable ignored) {
+            return -1;
+        }
     }
 
     @Override
@@ -187,6 +202,15 @@ public class RebirthUserService extends IRebirthService.Stub {
             if (!exploit.isFile() || !payload.isFile()) return false;
             if (!exploit.canExecute()) chmodExecutable(exploitPath);
             if (!exploit.canExecute()) return false;
+
+            // A previous boot's root-held socket marker and pwn_stage pid must not
+            // make the new session look active before the exploit starts.
+            for (String stale : new String[]{
+                    "/data/local/tmp/rebirthroot/socket_holder.active",
+                    "/data/local/tmp/rebirthroot/socket_holder.error",
+                    "/data/local/tmp/rebirthroot/pwn_stage.pid"}) {
+                try { new File(stale).delete(); } catch (Throwable ignored) {}
+            }
 
             synchronized (logBuffer) {
                 logBuffer.setLength(0);

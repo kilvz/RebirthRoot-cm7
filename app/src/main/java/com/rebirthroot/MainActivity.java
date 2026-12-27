@@ -85,6 +85,7 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityMainBinding b;
     private EngineManager engine;
+    private final EngineManager.Listener engineListener = this::onEngineUpdate;
     private SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService rootProbeExecutor = Executors.newSingleThreadExecutor();
@@ -100,7 +101,10 @@ public class MainActivity extends AppCompatActivity {
     private boolean suRootAvailable;
     private boolean rootProbeActive;
     private boolean rebootRequested;
+    private long rebootAttempt;
+    private final Runnable rebootWatchdog = this::onRebootNotObserved;
     private boolean failedThisBoot;
+    private long lastBootWall = -1L;
     private final Runnable rootProbeTicker = new Runnable() {
         @Override
         public void run() {
@@ -131,6 +135,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean readyToExploit;
     private String readinessMessage = "Checking phone readiness…";
     private final ExecutorService rootTerminalExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService socketHolderExecutor = Executors.newSingleThreadExecutor();
     private final StringBuilder rootTerminalBuffer = new StringBuilder();
     private String rootTerminalDraft = "";
     private boolean rootTerminalWatcherGuard;
@@ -142,6 +147,7 @@ public class MainActivity extends AppCompatActivity {
     };
     private boolean reducingLoad;
     private boolean handoffInProgress;
+    private boolean socketHolderRequestInFlight;
     private String handoffProgressText = "";
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
@@ -364,6 +370,22 @@ public class MainActivity extends AppCompatActivity {
                 prefs.edit().remove("failed_boot_wall").apply();
             }
         }
+        lastBootWall = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+        long savedBootWall = prefs.getLong("last_boot_wall", Long.MIN_VALUE);
+        final boolean bootChanged = savedBootWall != Long.MIN_VALUE
+                && Math.abs(lastBootWall - savedBootWall) > 5000L;
+        if (bootChanged) {
+            // A reboot clears the in-memory root session. Drop any stale
+            // assignment state so the Assign root flow is enabled again once
+            // a fresh root session exists.
+            rootDetected = false;
+            rootConfirmed = false;
+            rootSticky = false;
+            suRootAvailable = false;
+            pwnStageAlive = false;
+            lastHandoffDurationMs = -1;
+        }
+        prefs.edit().putLong("last_boot_wall", lastBootWall).apply();
         suManagerId = prefs.getString("su_manager", "auto");
         if (SuManagerSupport.indexOf(suManagerId) == 0 && !"auto".equals(suManagerId)) {
             suManagerId = "auto";
@@ -373,6 +395,7 @@ public class MainActivity extends AppCompatActivity {
                 prefs.getString("root_method", RootMethod.DEFAULT.id));
 
         engine = EngineManager.get(this);
+        if (bootChanged) engine.resetRootAssignmentState();
         setupDevice();
         setupSuManagerUi();
         setupRootMethodUi();
@@ -390,7 +413,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        engine.setListener(this::onEngineUpdate);
+        engine.setListener(engineListener);
         renderAll();
     }
 
@@ -415,6 +438,18 @@ public class MainActivity extends AppCompatActivity {
         readinessActive = false;
         main.removeCallbacks(readinessTicker);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (engine != null) engine.clearListener(engineListener);
+        main.removeCallbacks(rootProbeTicker);
+        main.removeCallbacks(readinessTicker);
+        main.removeCallbacks(rootTerminalDraftRender);
+        main.removeCallbacks(rebootWatchdog);
+        if (suPickerDialog != null) suPickerDialog.dismiss();
+        socketHolderExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private void setupDevice() {
@@ -607,6 +642,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnExploitAnyway.setOnClickListener(v -> confirmExploitAnyway());
         b.btnReduceLoad.setOnClickListener(v -> reduceCpuLoad());
         b.btnHandoffRoot.setOnClickListener(v -> assignRootToManager());
+        b.btnSocketHolder.setOnClickListener(v -> requestSocketHolder());
         b.btnTerminalBack.setOnClickListener(v -> showHome());
         b.btnDone.setOnClickListener(v -> {
             runDone = false;
@@ -932,6 +968,7 @@ public class MainActivity extends AppCompatActivity {
             rootDetected = false;
             rootSticky = false;
             rootConfirmed = false;
+            suRootAvailable = false;
             rootStatusDetail = quarantined
                     ? "Last run was quarantined — reboot required"
                     : "No active root session";
@@ -961,6 +998,7 @@ public class MainActivity extends AppCompatActivity {
             renderExploitButton();
             renderHandoffCard();
             renderHardeningCard();
+            renderSocketHolderCard();
             renderSteps();
         }
         renderTerminalStatus();
@@ -968,9 +1006,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void confirmUnrootAndReboot() {
+        if (rebootRequested) return;
         new AlertDialog.Builder(this)
                 .setTitle("Unroot & reboot?")
-                .setMessage("Reboot the phone and clear the in-memory root, loaded KernelSU module and permissive SELinux state.")                .setNegativeButton("Cancel", null)
+                .setMessage("Restart the phone. Live in-memory root normally clears on reboot, but persistent manager settings may remain.")
+                .setNegativeButton("Cancel", null)
                 .setPositiveButton("Unroot & Reboot", (dialog, which) -> performUnrootAndReboot())
                 .show();
     }
@@ -979,9 +1019,40 @@ public class MainActivity extends AppCompatActivity {
         if (rebootRequested) return;
         rebootRequested = true;
         b.btnUnrootReboot.setEnabled(false);
-        b.btnUnrootReboot.setText("Rebooting…");
-        Toast.makeText(this, "Rebooting to clear root…", Toast.LENGTH_SHORT).show();
-        engine.rebootDevice();
+        b.btnUnrootReboot.setText("Requesting reboot…");
+        final long attempt = ++rebootAttempt;
+        main.removeCallbacks(rebootWatchdog);
+        main.postDelayed(rebootWatchdog, 35_000);
+        engine.rebootDevice(result -> {
+            if (isFinishing() || isDestroyed() || !rebootRequested || attempt != rebootAttempt) return;
+            if (result == RebootOutcome.REJECTED || result == RebootOutcome.UNAVAILABLE) {
+                resetRebootButton();
+                new AlertDialog.Builder(this)
+                        .setTitle("Automatic reboot unavailable")
+                        .setMessage("The available reboot request was denied or failed. Restart the phone using its system power menu.")
+                        .setPositiveButton("OK", null)
+                        .show();
+                return;
+            }
+            b.btnUnrootReboot.setText("Waiting for restart…");
+            main.removeCallbacks(rebootWatchdog);
+            main.postDelayed(rebootWatchdog, 12_000);
+        });
+    }
+
+    private void resetRebootButton() {
+        rebootRequested = false;
+        main.removeCallbacks(rebootWatchdog);
+        if (b == null) return;
+        b.btnUnrootReboot.setEnabled(true);
+        b.btnUnrootReboot.setText("Unroot & Reboot");
+    }
+
+    private void onRebootNotObserved() {
+        if (!rebootRequested || isFinishing() || isDestroyed()) return;
+        resetRebootButton();
+        Toast.makeText(this, "Restart not confirmed. Use the system power menu if the phone is still running.",
+                Toast.LENGTH_LONG).show();
     }
 
     private void renderRootStatusCard() {
@@ -1017,26 +1088,55 @@ public class MainActivity extends AppCompatActivity {
         lastRootProbeAt = now;
         rootProbeInFlight = true;
         rootProbeExecutor.execute(() -> {
+            final long nowBootWall = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+            final boolean bootChangedNow = lastBootWall > 0
+                    && Math.abs(nowBootWall - lastBootWall) > 5000L;
             boolean shell = SuManagerSupport.probeRootShell();
             boolean ksu = engine.isKernelSuLoaded();
             boolean inMemory = engine.isPwnStageAlive();
-            boolean sticky = rootSticky || (rootConfirmed && !engine.isQuarantined());
+            boolean live = shell || ksu || inMemory;
             boolean suRoot = false;
-            if (!shell && !ksu && !inMemory && !sticky) {
+            if (!live) {
                 suRoot = SuManagerSupport.probeSuRoot();
             }
-            boolean rooted = shell || ksu || inMemory || suRoot || sticky;
+            live = live || suRoot;
+            boolean sticky = rootSticky || (rootConfirmed && !engine.isQuarantined());
+            // A sticky flag bridges the brief service retire during handoff. It
+            // must not survive a reboot/root loss, otherwise the handoff card
+            // stays locked at "Root assigned" and Assign root cannot be used
+            // again. Clear it once a probe sees no live root transport.
+            boolean rootLost = !live && (bootChangedNow
+                    || (rootProbeStarted && !handoffInProgress && !runActive
+                    && !engine.isStarting()));
+            boolean rooted = live || (sticky && !rootLost);
             final boolean suRootNow = suRoot;
+            final boolean rootLostNow = rootLost;
+            final boolean stickyNow = sticky && !rootLost;
             boolean quarantined = engine.isQuarantined();
             String detail = shell ? "Root shell available"
                     : ksu ? "SU module loaded"
                     : suRoot ? "SU root shell available"
                     : quarantined ? "No root — the last run was quarantined, reboot required"
                     : inMemory ? "In-memory root session (listener starting)"
-                    : rootSticky ? "Root session retired"
+                    : stickyNow ? "Root session retired"
                     : "No active root session";
             main.post(() -> {
                 rootProbeInFlight = false;
+                if (bootChangedNow) {
+                    lastBootWall = nowBootWall;
+                    rootSticky = false;
+                    rootConfirmed = false;
+                    lastHandoffDurationMs = -1;
+                    engine.resetRootAssignmentState();
+                }
+                if (rootLostNow) {
+                    rootSticky = false;
+                    rootConfirmed = false;
+                    suRootAvailable = false;
+                    pwnStageAlive = false;
+                    lastHandoffDurationMs = -1;
+                    engine.resetRootAssignmentState();
+                }
                 boolean changed = !rootProbeStarted || rooted != rootDetected
                         || !detail.equals(rootStatusDetail);
                 rootProbeStarted = true;
@@ -1501,6 +1601,114 @@ public class MainActivity extends AppCompatActivity {
         badge.setTextColor(ContextCompat.getColor(this, badgeText));
         state.setText(stateText);
         state.setTextColor(ContextCompat.getColor(this, stateColor));
+    }
+
+    private void renderSocketHolderCard() {
+        boolean show = rootDetected
+                && RootMethod.CVE_2026_143466.id.equals(rootMethod.id);
+        b.socketHolderCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) {
+            socketHolderRequestInFlight = false;
+            return;
+        }
+        boolean active = engine.isSocketHolderActive();
+        if (active) {
+            b.socketHolderStatus.setText("Root-owned holder active");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.success_green));
+            b.socketHolderDetail.setText("The trigger sockets are held by a uid 0 process. Keep the holder alive until reboot; do not kill it.");
+            b.btnSocketHolder.setText("Root-owned holder active");
+            b.btnSocketHolder.setEnabled(false);
+        } else if (socketHolderRequestInFlight) {
+            b.socketHolderStatus.setText("Moving trigger sockets…");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+            b.socketHolderDetail.setText("Starting the root-owned holder and duplicating the open trigger-socket file descriptors.");
+            b.btnSocketHolder.setText("Moving…");
+            b.btnSocketHolder.setEnabled(false);
+        } else {
+            b.socketHolderStatus.setText("Trigger sockets are not held");
+            b.socketHolderStatus.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            b.socketHolderDetail.setText("Stopping Shizuku or turning off USB debugging while root is active can panic the phone. Move the trigger sockets first if you need to do that.");
+            b.btnSocketHolder.setText("Move the open trigger sockets to a root-owned holder");
+            b.btnSocketHolder.setEnabled(true);
+        }
+    }
+
+    private void requestSocketHolder() {
+        if (socketHolderRequestInFlight || engine.isSocketHolderActive()) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        socketHolderRequestInFlight = true;
+        renderAll();
+        socketHolderExecutor.execute(() -> {
+            try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
+            int pid = engine.getPwnPid();
+            if (pid <= 1) {
+                String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 1500);
+                try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
+            }
+            String result = pid > 1
+                    ? runTerminalCommand(EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1")
+                    : "ENGINE_PID_NOT_FOUND";
+            boolean launched = pid > 1 && result != null
+                    && !result.contains("No such file or directory")
+                    && !result.contains("Permission denied")
+                    && !result.contains("not found");
+            boolean active = false;
+            if (launched) {
+                for (int i = 0; i < 60; i++) {
+                    if (engine.isSocketHolderActive()) { active = true; break; }
+                    String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
+                    if (marker != null && !marker.trim().isEmpty()) {
+                        engine.setSocketHolderActive(true);
+                        active = true;
+                        break;
+                    }
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+                }
+            }
+            final boolean nowActive = active || engine.isSocketHolderActive();
+            final boolean launchOk = launched;
+            main.post(() -> {
+                socketHolderRequestInFlight = false;
+                if (nowActive) {
+                    Toast.makeText(this, "Trigger sockets are now held by a uid 0 process.", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, launchOk
+                                    ? "Holder did not start — check the root transport"
+                                    : "Could not reach the running engine", Toast.LENGTH_LONG).show();
+                }
+                renderAll();
+            });
+        });
+    }
+
+    /** Move the 143466 trigger sockets to a uid 0 holder before retiring Shizuku's engine. */
+    private boolean moveTriggerSocketsToRootHolder() {
+        if (!RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) return false;
+        try { engine.installSocketHolderBlocking(); } catch (Throwable ignored) {}
+        int pid = engine.getPwnPid();
+        if (pid <= 1) {
+            String raw = runSuDirect("cat /data/local/tmp/rebirthroot/pwn_stage.pid 2>/dev/null", 2000);
+            try { pid = Integer.parseInt(raw == null ? "" : raw.trim()); } catch (Throwable ignored) { pid = -1; }
+        }
+        if (pid <= 1) return false;
+        String cmd = EngineManager.SOCKET_HOLDER_PATH + " " + pid + " 2>&1";
+        String out = runSuDirect(cmd, 6000);
+        if (out != null && (out.contains("SU_ERROR:") || out.contains("SU_TIMEOUT"))) {
+            try { SuManagerSupport.runRootScript(cmd, 6000); } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < 40; i++) {
+            String marker = runSuDirect("cat " + EngineManager.SOCKET_HOLDER_ACTIVE_PATH + " 2>/dev/null", 1500);
+            if (marker != null && !marker.trim().isEmpty()) {
+                engine.setSocketHolderActive(true);
+                return true;
+            }
+            if (engine.isSocketHolderActive()) return true;
+            try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+        }
+        return engine.isSocketHolderActive();
     }
 
     private void renderHandoffCard() {
@@ -2390,6 +2598,12 @@ public class MainActivity extends AppCompatActivity {
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
+                if (RootMethod.CVE_2026_143466.id.equals(rootMethod.id)) {
+                    appendHandoffLogLine(handoffStart, "handoff", "moving trigger sockets to root holder");
+                    boolean held = moveTriggerSocketsToRootHolder();
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            held ? "socket holder active" : "socket holder not activated");
+                }
                 engine.retireEngine();
                 if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }

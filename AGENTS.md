@@ -2,7 +2,7 @@
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix5-cm7` (versionCode 386).**
+- **Canonical known-good build: `v1.4.29-fix6-cm7` (versionCode 387).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -18,7 +18,7 @@
 - Root manager in use: KazeSU (`com.kazesu.manager`, `v1.0.2` base)
 - Zygisk: KazeZygisk built into KazeSU; Vector/LSPosed module installed by user.
 
-## What v1.4.29-fix1/fix2/fix3/fix4/fix5 change over v1.4.29
+## What v1.4.29-fix1..fix6 change over v1.4.29
 
 Only handoff reliability, no kernel/timing/Zygisk changes:
 
@@ -52,6 +52,21 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Before rearm it disables/clears SUSFS `sus_paths`, unloads the guard LKM, temporarily labels `/data/system/kazezygisk` `system_file` so zygote/system_server can dlopen `libkazezygisk.so`, then restores `keystore_data_file` after success.
    - Prints recent `zygisk-core64` hook lines and reports `KAZEZYGISK_HOOK_PLT_FAILURE_DETECTED` if `HookContext::hook_plt failed` appears.
 
+8. **Reboot button fix (fix6, ported from beta branch commit `d718638`)**
+   - `EngineManager.rebootDevice(callback)` runs reboot off the UI thread with a single in-flight guard and `RebootOutcome` (REQUESTED/REJECTED/UNCONFIRMED/UNAVAILABLE); falls back to `/system/bin/su -M -c /system/bin/reboot`, then `/system/bin/su -c /system/bin/reboot` when Shizuku was retired.
+   - `RebirthUserService.rebootDevice()` returns the real exit status instead of always true.
+   - UI bounds the wait with 35 s / 12 s watchdog, restores the Unroot & Reboot button when restart is not observed, and shows a dialog if the request is denied/unavailable.
+   - Activity listeners/callbacks are cleaned up in `onDestroy()`.
+
+9. **Upstream root keep / socket holder (fix6, ported from v1.4.38 / upstream `374a18f`)**
+   - New "Keep root alive" card and `socket_holder` asset: duplicates trigger-socket FDs into a uid 0 `rb_sock_holder` process before handoff retires Shizuku, preventing panic if Shizuku stops or USB debugging is disabled.
+   - CM7 `profiles/cm7-16.3.0.165/pwn_stage_143466` updated to `f630e177...` so the exploit writes `/data/local/tmp/rebirthroot/pwn_stage.pid`; source patch in `exploit-143466/uar_143466_lpe.c` and `exploit/socket_holder.c`.
+   - Stale `socket_holder.active`, `socket_holder.error`, and `pwn_stage.pid` markers are cleared when starting a new exploit.
+
+10. **Root unassigned after reboot detection (fix6)**
+   - Persists boot wall-clock identity (`last_boot_wall`) and clears rootConfirmed/rootSticky/suRootAvailable/handoff state on a new boot.
+   - Root probe clears a sticky root session when no live root transport answers outside active exploit/handoff, resets cached EngineManager KSU/holder state, and allows Assign root again once a fresh root session exists.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -60,6 +75,10 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
   - sha256 `d82924f9dc75e3c154c5fed2fed1709e034e84bd462de768e663e6a35e2f5af3`
 - SUSFS guard LKM: `android14-6.1_susfs_guard_lkm.ko`
   - sha256 `7f037ec48075ea7fcded375d3e2a239cceed1e83044c98bce0c746d739864931`
+- Socket holder: `socket_holder`
+  - sha256 `9844f8a97e8a5e4f7e58444f85fea96bdeae1b585839900c3bbec884eebd9871`
+- CM7 143466 exploit (with pid marker): `profiles/cm7-16.3.0.165/pwn_stage_143466`
+  - sha256 `f630e177ccd7ef522d2144e39f96e335e65a393fffbcb309dd67510afd4ce498`
 
 Do not replace these with the newer direct-hook LKMs from v1.4.63+.
 
@@ -80,8 +99,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=386 \
-REBIRTH_VERSION_NAME=v1.4.29-fix5-cm7 \
+REBIRTH_VERSION_CODE=387 \
+REBIRTH_VERSION_NAME=v1.4.29-fix6-cm7 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -93,7 +112,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 386 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 387 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -121,7 +140,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix5/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix6/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -186,7 +205,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix5.apk` — latest fixed build (enhanced Repair KazeZygisk clears SUSFS/reports hook_plt).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix6.apk` — latest fixed build (reboot fix, keep-root-alive socket holder, root-assignment reset after reboot).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix5.apk` — previous fix build (enhanced Repair KazeZygisk clears SUSFS/reports hook_plt).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix4.apk` — previous fix build (avoid SUSFS path hide before KazeZygisk/Vector loads).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix3.apk` — older fix build (Repair KazeZygisk button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix2.apk` — older fix build (KazeZygisk attach wait).

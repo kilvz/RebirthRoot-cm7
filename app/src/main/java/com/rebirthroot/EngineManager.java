@@ -38,6 +38,8 @@ public final class EngineManager {
     public static final String PAYLOAD_PATH = "/data/local/tmp/rebirthroot/root_payload";
     public static final String MARKER_PATH = "/data/local/tmp/ROOTED_FLAG";
     public static final String SU_HELPER_PATH = "/data/local/tmp/rebirthroot/rebirth_su";
+    public static final String SOCKET_HOLDER_PATH = "/data/local/tmp/rebirthroot/socket_holder";
+    public static final String SOCKET_HOLDER_ACTIVE_PATH = "/data/local/tmp/rebirthroot/socket_holder.active";
     public static final String SUSFS_LKM_ASSET = "android14-6.1_susfs_guard_lkm.ko";
     public static final String SUSFS_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_susfs_guard_lkm.ko";
@@ -56,6 +58,8 @@ public final class EngineManager {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
+    private final ExecutorService rebootIo = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean rebootInFlight = new AtomicBoolean();
     private final Object stateLock = new Object();
     private final Shizuku.UserServiceArgs userServiceArgs;
 
@@ -76,6 +80,7 @@ public final class EngineManager {
     private volatile boolean diagnosticsRunning;
     private volatile boolean prepareRunning;
     private volatile boolean ksuLoaded;
+    private volatile boolean socketHolderActive;
 
     private volatile boolean rootAchieved;
     private volatile boolean failed;
@@ -179,9 +184,19 @@ public final class EngineManager {
         }
     }
 
+    /** Do not let a destroyed activity detach a newer activity's listener. */
+    public void clearListener(Listener value) {
+        if (listener == value) {
+            setListener(null);
+            main.removeCallbacks(pollRunnable);
+        }
+    }
+
     private void notifyUi() {
         Listener current = listener;
-        if (current != null) main.post(current::onEngineUpdate);
+        if (current != null) main.post(() -> {
+            if (listener == current) current.onEngineUpdate();
+        });
     }
 
     public boolean hasShizukuBinder() {
@@ -287,6 +302,7 @@ public final class EngineManager {
         phaseLine = "Waiting for engine service";
         lastError = null;
         starting = false;
+        socketHolderActive = false;
 
         if (service == null) {
             startRequested = true;
@@ -325,6 +341,7 @@ public final class EngineManager {
         stage2Started = false;
         attempt = -1;
         phaseLine = "Installing engine";
+        socketHolderActive = false;
         notifyUi();
 
         io.execute(() -> {
@@ -342,6 +359,7 @@ public final class EngineManager {
                             EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
+                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     actuallyStarted = current.startExploit(
                             EXPLOIT_PATH, PAYLOAD_PATH, pendingPasses, methodId);
                     if (!actuallyStarted) error = "Engine refused to start";
@@ -418,9 +436,13 @@ public final class EngineManager {
                 final int nowExit = current.getExitCode();
                 final boolean nowKsu = current.isKernelSuLoaded();
                 final String newIdentity = identity.isEmpty() ? current.getIdentity() : identity;
+                final String holderMarker = current.readMarker(SOCKET_HOLDER_ACTIVE_PATH);
+                final boolean nowHolderActive = holderMarker != null
+                        && !holderMarker.trim().isEmpty();
                 main.post(() -> {
                     boolean changed = nowRunning != running || nowExit != exitCode
-                            || nowKsu != ksuLoaded;
+                            || nowKsu != ksuLoaded
+                            || nowHolderActive != socketHolderActive;
                     if (!newLog.equals(logText)) {
                         logText = newLog;
                         changed = true;
@@ -433,6 +455,7 @@ public final class EngineManager {
                     running = nowRunning;
                     exitCode = nowExit;
                     ksuLoaded = nowKsu;
+                    socketHolderActive = nowHolderActive;
                     if (changed) notifyUi();
                     pollInFlight.set(false);
                 });
@@ -555,6 +578,7 @@ public final class EngineManager {
                     installAsset(current, asset, EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
+                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     result = "Installed " + profile.id + " / "
                             + RootMethod.fromId(methodId).shortName
                             + ", root payload and SU helper under /data/local/tmp.\n" +
@@ -643,6 +667,48 @@ public final class EngineManager {
 
     public boolean isKernelSuLoaded() { return ksuLoaded; }
 
+    public void installSocketHolderBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return;
+        try {
+            installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public int getPwnPid() {
+        final IRebirthService current = service;
+        if (current == null) return -1;
+        try {
+            return current.getPwnPid();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    public boolean isSocketHolderActive() { return socketHolderActive; }
+
+    public void setSocketHolderActive(boolean active) {
+        if (socketHolderActive != active) {
+            socketHolderActive = active;
+            notifyUi();
+        }
+    }
+
+    /** Clear cached root-assignment state after reboot/root loss. */
+    public void resetRootAssignmentState() {
+        boolean changed = false;
+        if (ksuLoaded) {
+            ksuLoaded = false;
+            changed = true;
+        }
+        if (socketHolderActive) {
+            socketHolderActive = false;
+            changed = true;
+        }
+        if (changed) notifyUi();
+    }
+
     public boolean checkKernelSuLoadedBlocking() {
         final IRebirthService current = service;
         if (current == null) return false;
@@ -721,14 +787,64 @@ public final class EngineManager {
         });
     }
 
-    public void rebootDevice() {
+    /**
+     * Request only a normal device restart, never via the temporary root shell.
+     * A manager may deny the request. A sent request does not prove a reboot.
+     */
+    public void rebootDevice(java.util.function.Consumer<RebootOutcome> callback) {
+        if (!rebootInFlight.compareAndSet(false, true)) {
+            main.post(() -> callback.accept(RebootOutcome.UNCONFIRMED));
+            return;
+        }
         final IRebirthService current = service;
-        if (current == null) return;
-        io.execute(() -> {
-            try {
-                current.rebootDevice();
-            } catch (Throwable ignored) {
+        rebootIo.execute(() -> {
+            RebootOutcome result = null;
+            if (current != null) {
+                try {
+                    if (current.rebootDevice()) result = RebootOutcome.REQUESTED;
+                } catch (Exception disconnected) {
+                    // The device may already be shutting down. Do not dispatch twice.
+                    result = RebootOutcome.UNCONFIRMED;
+                }
             }
+            // Handoff deliberately retires the Shizuku service. A fixed reboot
+            // request can still be sent through the user's existing SU manager.
+            if (result == null) result = requestManagerReboot();
+            final RebootOutcome finalResult = result;
+            rebootInFlight.set(false);
+            main.post(() -> callback.accept(finalResult));
         });
+    }
+
+    private static RebootOutcome requestManagerReboot() {
+        RebootOutcome result = trySuReboot(true);
+        if (result == RebootOutcome.REQUESTED || result == RebootOutcome.UNCONFIRMED) {
+            return result;
+        }
+        return trySuReboot(false);
+    }
+
+    private static RebootOutcome trySuReboot(boolean globalMountNamespace) {
+        Process process = null;
+        try {
+            ProcessBuilder builder = globalMountNamespace
+                    ? new ProcessBuilder("/system/bin/su", "-M", "-c", "/system/bin/reboot")
+                    : new ProcessBuilder("/system/bin/su", "-c", "/system/bin/reboot");
+            process = builder
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File("/dev/null"))
+                    .start();
+            if (!process.waitFor(12, java.util.concurrent.TimeUnit.SECONDS)) {
+                return RebootOutcome.UNCONFIRMED;
+            }
+            return RebootOutcome.fromExitCode(process.exitValue());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return RebootOutcome.UNCONFIRMED;
+        } catch (Exception unavailable) {
+            return RebootOutcome.UNAVAILABLE;
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
     }
 }
