@@ -1,0 +1,116 @@
+name: Stage reviewed beta release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful trusted build run ID for the beta commit
+        required: true
+        type: string
+      artifact_id:
+        description: Artifact ID containing only the signed app-release.apk
+        required: true
+        type: string
+      apk_sha256:
+        description: Independently reviewed SHA-256 of the signed beta APK
+        required: true
+        type: string
+      reviewed:
+        description: I reviewed the APK, signing identity, and device test results
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: stage-cm7-beta-1
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main' && inputs.reviewed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      BETA_SHA: d718638318cf7cb275e8c5f9b145fc5d621a7857
+      BETA_TAG: v1.4.29-fix1-beta.1-cm7
+      BETA_VERSION_CODE: '383'
+      BETA_SIGNER: 9c3a319264d04ef507b754e2a4d8322acd6ed3c5945467a8c7aad5a1b5ac4cea
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      ARTIFACT_ID: ${{ inputs.artifact_id }}
+      EXPECTED_APK_SHA256: ${{ inputs.apk_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Test artifact validation
+        run: python3 -m unittest discover -s tests -p test_stage_beta_artifact.py -v
+
+      - name: Check artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED_APK_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          mkdir -m 700 "$RUNNER_TEMP/reviewed-beta"
+          cd "$RUNNER_TEMP/reviewed-beta"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          python3 "$GITHUB_WORKSPACE/tools/stage_beta_artifact.py" provenance \
+            --run run.json --artifact artifact.json --repository "$GITHUB_REPOSITORY" \
+            --commit "$BETA_SHA" --run-id "$BUILD_RUN_ID" --artifact-id "$ARTIFACT_ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
+
+      - name: Verify exact reviewed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/reviewed-beta"
+          python3 "$GITHUB_WORKSPACE/tools/stage_beta_artifact.py" extract \
+            --archive artifact.zip --sha256 "$EXPECTED_APK_SHA256" \
+            --output RebirthRoot-cm7-beta.1.apk
+
+      - name: Verify APK signature and version (no installation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "build-tools;36.0.0"
+          SDK="${ANDROID_HOME:?Android SDK missing}"
+          APK="$RUNNER_TEMP/reviewed-beta/RebirthRoot-cm7-beta.1.apk"
+          "$SDK/build-tools/36.0.0/apksigner" verify --print-certs "$APK" > "$RUNNER_TEMP/reviewed-beta/certs.txt"
+          "$SDK/build-tools/36.0.0/aapt2" dump badging "$APK" > "$RUNNER_TEMP/reviewed-beta/badging.txt"
+          python3 tools/stage_beta_artifact.py identity \
+            --certs "$RUNNER_TEMP/reviewed-beta/certs.txt" \
+            --badging "$RUNNER_TEMP/reviewed-beta/badging.txt" \
+            --signer "$BETA_SIGNER" --package com.rebirthroot \
+            --version "$BETA_TAG" --version-code "$BETA_VERSION_CODE"
+
+      - name: Create draft prerelease with APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/reviewed-beta"
+          sha256sum RebirthRoot-cm7-beta.1.apk > RebirthRoot-cm7-beta.1.apk.sha256
+          {
+            printf '%s\n' 'Reviewed CM7 beta candidate; not a stable release.'
+            printf '\nSource commit: %s\nBuild run ID: %s\nArtifact ID: %s\n' "$BETA_SHA" "$BUILD_RUN_ID" "$ARTIFACT_ID"
+            printf '%s\n' 'Retain the known-good stable release for rollback. Device validation is a separate maintainer responsibility.'
+          } > notes.md
+          gh release create "$BETA_TAG" \
+            RebirthRoot-cm7-beta.1.apk RebirthRoot-cm7-beta.1.apk.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$BETA_SHA" \
+            --title "RebirthRoot $BETA_TAG (beta)" --notes-file notes.md \
+            --draft --prerelease
+          echo "Draft created. Review the release and publish it manually." >> "$GITHUB_STEP_SUMMARY"
