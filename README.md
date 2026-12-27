@@ -4,7 +4,9 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 **TECNO Camon 40 Pro 5G** (`TECNO-CM7`). Fork of [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v1.4.44-cm7** (versionCode 357) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Source snapshot documented by this branch: **v1.4.44-cm7** (historical source versionCode 357).
+- Latest published release observed on 2026-12-27: **v1.4.29-fix1-cm7** (versionCode 382) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases).
+- **Release provenance warning:** The published tag and source snapshot differ in version metadata and at least one binary asset size. Do not assume the published APK is reproducible from this tag; see [the release audit](docs/security-remediation.md).
 - KazeSU fork with SuSFS + syscall-timing + stealth LKM fixes: <https://github.com/kilvz/KazeSU/releases/tag/v1.0.2-cm7.4>
 
 ## Supported device
@@ -19,7 +21,7 @@ In-memory Android root front end based on [Shizuku](https://github.com/RikkaApps
 | ABI | arm64-v8a |
 | Tested root manager | KazeSU (`com.kazesu.manager`) |
 
-The app only runs on that exact kernel; other releases/builds are rejected. The
+CM7 support is targeted at the listed kernel. The source also contains other device profiles; matching a kernel string is not proof of full firmware compatibility. The
 offsets and symbols for this build were recovered from its `boot.img` (`kernel.Image`
 kallsyms + BTF), never guessed.
 
@@ -34,6 +36,10 @@ kallsyms + BTF), never guessed.
   gate). Retained; CVE-2026-143466 is the tested path on CM7.
 
 Both engines are bundled in the APK under `assets/profiles/cm7-16.3.0.165/`.
+
+## Manager compatibility
+
+See the [upstream manager metadata review](docs/manager-compatibility.md) for package visibility and selector coverage. Source-level matching is not a hardware or integration compatibility guarantee.
 
 ## Requirements
 
@@ -144,7 +150,7 @@ not root-only path fixes.
 
 ### After root
 
-- Root is **in memory only** and is cleared by a reboot.
+- The live kernel root is in memory and is normally cleared by a reboot. Manager settings, staged files and module scripts may persist; reboot is not a complete rollback.
 - `Shizuku access` may show “Shizuku ready (not needed while rooted)” after
   hand-off: the engine intentionally retires its Shizuku UserService to release
   `pwn_stage`. Shizuku is only needed again to run the exploit after a reboot.
@@ -157,7 +163,7 @@ not root-only path fixes.
 | `app/` | Android app (Shizuku UserService, engine control, SU hand-off, root terminal) |
 | `exploit/` | CVE-2026-143204 engine for CM7 (`uar_ubuntu_race.c`, `pwn_stage.c`, `root_payload.c`, `kernel_params.h`) |
 | `exploit-143466/` | CVE-2026-143466 engine for CM7 (`uar_143466_lpe.c`, `kernel_params.h`, `root_payload.c`, `probe_tracefs.c`) |
-| `exploit-base/` | Zero-parameter 143204 template copy, built in CI so the port keeps compiling |
+| `exploit-base/` | Zero-parameter 143204 template copy (native compilation is not covered by the static audit workflow) |
 | `native/rebirth_su.c` | Helper for KernelSU-compatible allow-list / feature config during hand-off |
 | `docs/` | Icon and screenshots |
 
@@ -175,12 +181,11 @@ cp exploit-143466/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stag
 cp exploit/pwn_stage app/src/main/assets/profiles/cm7-16.3.0.165/pwn_stage
 cp exploit/root_payload app/src/main/assets/root_payload
 
-# Release APK
-REBIRTH_VERSION_NAME=v1.4.44-cm7 REBIRTH_VERSION_CODE=357 ./gradlew :app:assembleRelease --no-daemon
+# Review release prerequisites first (does not build or execute payloads)
+python3 -m tools.check_release
 ```
 
-`app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
-and `REBIRTH_VERSION_CODE` override the version.
+Release builds require explicit version metadata, a dedicated signing configuration, a verified Gradle distribution checksum, and an independently reviewed asset digest manifest. No debug signing key is used for release builds. See [release review prerequisites](docs/security-remediation.md). Existing root behavior is unchanged by these safeguards.
 
 ## Releases
 

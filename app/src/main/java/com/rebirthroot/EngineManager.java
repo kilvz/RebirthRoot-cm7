@@ -189,9 +189,19 @@ public final class EngineManager {
         }
     }
 
+    /** Do not let a destroyed activity detach a newer activity's listener. */
+    public void clearListener(Listener value) {
+        if (listener == value) {
+            setListener(null);
+            main.removeCallbacks(pollRunnable);
+        }
+    }
+
     private void notifyUi() {
         Listener current = listener;
-        if (current != null) main.post(current::onEngineUpdate);
+        if (current != null) main.post(() -> {
+            if (listener == current) current.onEngineUpdate();
+        });
     }
 
     public boolean hasShizukuBinder() {

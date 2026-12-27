@@ -197,9 +197,15 @@ public class RebirthUserService extends IRebirthService.Stub {
     @Override
     public boolean writeFile(String path, int offset, byte[] data, boolean last) {
         if (path == null || data == null || offset < 0) return false;
-        if (!path.startsWith("/data/local/tmp/")) return false;
+        if (!isExpectedStagingPath(path)) return false;
+        // This allowlist and size ceiling are input validation, not caller
+        // authorization. Deployment still needs a protected staging directory.
+        if (data.length > 256 * 1024 || (long) offset + data.length > 16L * 1024 * 1024) {
+            return false;
+        }
         try {
             File file = new File(path);
+            if (!file.getCanonicalFile().equals(file.getAbsoluteFile())) return false;
             File parent = file.getParentFile();
             if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
             try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
@@ -331,8 +337,32 @@ public class RebirthUserService extends IRebirthService.Stub {
 
     @Override
     public String readMarker(String path) {
-        if (path == null || !path.startsWith("/data/local/tmp/")) return null;
-        return readText(path, 4096);
+        if (!EngineManager.MARKER_PATH.equals(path)
+                && !EngineManager.SOCKET_HOLDER_ACTIVE_PATH.equals(path)) return null;
+        try {
+            File marker = new File(path);
+            if (!marker.getCanonicalFile().equals(marker.getAbsoluteFile())) return null;
+            return readText(path, 4096);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static boolean isExpectedStagingPath(String path) {
+        switch (path) {
+            case EngineManager.EXPLOIT_PATH:
+            case EngineManager.PAYLOAD_PATH:
+            case EngineManager.SU_HELPER_PATH:
+            case EngineManager.SOCKET_HOLDER_PATH:
+            case EngineManager.SUSFS_LKM_PATH:
+            case EngineManager.KERNELSU_LKM_PATH:
+            case EngineManager.BAKASU_LKM_PATH:
+            case EngineManager.OFFICIAL_KSU_LKM_PATH:
+            case EngineManager.NEXT_LKM_PATH:
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static int clampPasses(int passes) {

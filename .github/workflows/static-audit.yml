@@ -1,0 +1,35 @@
+name: Static safety and provenance checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Pinned to actions/checkout v4.2.2.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test inert fixtures
+        run: python3 -m unittest discover -s tests -v
+      - name: Test locale-stable app search (host Java only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/app-search"
+          javac -d "$RUNNER_TEMP/app-search" app/src/main/java/com/rebirthroot/AppSearch.java tests/java/com/rebirthroot/AppSearchTest.java
+          java -cp "$RUNNER_TEMP/app-search" com.rebirthroot.AppSearchTest
+      - name: Inventory assets without executing them
+        run: python3 tools/audit_assets.py
+      - name: Check manifest when reviewers have supplied one
+        run: |
+          if [ -f release-assets.sha256.json ]; then
+            python3 tools/audit_assets.py --check release-assets.sha256.json
+          else
+            echo '::warning::No independently reviewed release manifest. Release remains blocked.'
+          fi
