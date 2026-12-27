@@ -621,6 +621,7 @@ public class MainActivity extends AppCompatActivity {
             runHardeningScript("Manual patch", "HARDEN_DONE",
                     "Manual SELinux patch applied", script, 45_000);
         });
+        b.btnHardenRepairZygisk.setOnClickListener(v -> repairKazeZygisk());
         b.btnHardenDisableAdb.setOnClickListener(v -> runHardeningScript("Disable ADB",
                 "ADB_OFF_DONE", "ADB disabled", ADB_OFF_SCRIPT, 25_000));
         b.btnHardenEnableAdb.setOnClickListener(v -> runHardeningScript("Enable ADB",
@@ -1565,6 +1566,8 @@ public class MainActivity extends AppCompatActivity {
         boolean kazeSu = SuManagerSupport.managerKind(pkg) == SuManagerSupport.ManagerKind.KAZESU;
         b.btnHardenApply.setEnabled(enabled && kazeSu);
         b.btnHardenManual.setEnabled(enabled);
+        b.btnHardenRepairZygisk.setVisibility(kazeSu ? View.VISIBLE : View.GONE);
+        b.btnHardenRepairZygisk.setEnabled(enabled && kazeSu);
         b.btnHardenDisableAdb.setEnabled(enabled);
         b.btnHardenEnableAdb.setEnabled(enabled);
         if (hardeningBusy) {
@@ -1911,6 +1914,54 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) {
             return "Error: " + t;
         }
+    }
+
+    private String buildKazeZygiskRepairScript(String ksudPath) {
+        return SuManagerSupport.ksudPrelude(ksudPath)
+                + "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_REPAIR_NO_KSUD; exit 0; fi\n"
+                + "echo '## before'\n"
+                + "\"$KSUD\" kazezygisk status 2>&1\n"
+                + "echo '## guard clear'\n"
+                + "\"$KSUD\" kazezygisk guard clear 2>&1\n"
+                + "echo '## quarantine clear'\n"
+                + "\"$KSUD\" kazezygisk quarantine clear 2>&1\n"
+                + "echo '## verify'\n"
+                + "\"$KSUD\" kazezygisk verify 2>&1\n"
+                + "echo '## enable'\n"
+                + "\"$KSUD\" kazezygisk on 2>&1\n"
+                + "echo '## rearm'\n"
+                + "\"$KSUD\" kazezygisk rearm 2>&1\n"
+                + "i=0\n"
+                + "while [ $i -lt 100 ]; do\n"
+                + "  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+                + "  TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n"
+                + "  if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n"
+                + "  sleep 0.2\n"
+                + "  i=$((i+1))\n"
+                + "done\n"
+                + "echo '## after'\n"
+                + "\"$KSUD\" kazezygisk status 2>&1\n"
+                + "echo '## info'\n"
+                + "\"$KSUD\" kazezygisk info 2>&1\n"
+                + "echo KAZEZYGISK_REPAIR_DONE\n";
+    }
+
+    private void repairKazeZygisk() {
+        if (hardeningBusy) return;
+        if (!rootDetected) {
+            Toast.makeText(this, "Run Exploit first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String pkg = SuManagerSupport.resolvePackage(this, suManagerId, suCustomPackage);
+        if (SuManagerSupport.managerKind(pkg) != SuManagerSupport.ManagerKind.KAZESU) {
+            Toast.makeText(this, "KazeZygisk repair is available for KazeSU only",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
+        String script = buildKazeZygiskRepairScript(ksudPath);
+        runHardeningScript("Repair KazeZygisk", "KAZEZYGISK_REPAIR_DONE",
+                "KazeZygisk repaired", script, 45_000);
     }
 
     private String buildKazeZygiskEnsureScript(String ksudPath) {
