@@ -222,6 +222,22 @@ final class SuManagerSupport {
             s.append("done\n");
         }
         s.append("if [ \"$MISS\" = \"1\" ]; then echo REBIRTH_SU_STAGE_MISSING; fi\n");
+        /*
+         * Generic late-load safety: a Zygisk module daemon started during the
+         * service stage must not restart the Android framework if its bridge
+         * handshake does not finish immediately. Check every module's
+         * service.sh for the common self-restart retry flag and pin it to 0;
+         * this is not app-specific and is idempotent across updates.
+         */
+        s.append("for F in /data/adb/modules/*/service.sh; do\n");
+        s.append("  [ -f \"$F\" ] || continue\n");
+        s.append("  if grep -q -- '--system-server-max-retry=[1-9]' \"$F\" 2>/dev/null; then\n");
+        s.append("    [ -f \"$F.rebirth-orig\" ] || cp -p \"$F\" \"$F.rebirth-orig\" 2>/dev/null\n");
+        s.append("    sed 's/--system-server-max-retry=[0-9][0-9]*/--system-server-max-retry=0/g' \"$F\" > \"$F.rebirth.tmp\" 2>/dev/null\n");
+        s.append("    if [ -s \"$F.rebirth.tmp\" ]; then cat \"$F.rebirth.tmp\" > \"$F\"; echo \"LATE_RESTART_GUARD_PATCHED=$F\"; fi\n");
+        s.append("    rm -f \"$F.rebirth.tmp\" 2>/dev/null\n");
+        s.append("  fi\n");
+        s.append("done\n");
         s.append("rm -f /data/local/tmp/rebirthroot/late-load-done \"$CACHE/rebirth_late/late-load-done\" 2>/dev/null\n");
         s.append("mkdir -p /data/adb/boot-completed.d 2>/dev/null\n");
         // Touch both the legacy tmp marker and one inside a world-writable
