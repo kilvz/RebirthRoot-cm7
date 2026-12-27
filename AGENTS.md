@@ -106,6 +106,64 @@ Notes:
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
 - Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix1/` and include APK + v1.4.29 LKMs + exploit binaries.
 
+## How native binaries (`.so` / `.ko`) are patched/built
+
+**Rule: patch source and rebuild; do not hand-patch machine code in `.so`/`.ko` files unless there is no alternative.** We did not binary-patch any `.so` in RebirthRoot. Every fix was either Java/shell in the APK or a rebuilt kernel LKM from a source patch.
+
+### Kernel LKM (`.ko`) — the actual workflow used
+
+1. **Never guess offsets/symbols.** Use the device kernel's BTF (`/sys/kernel/btf/vmlinux`), `/proc/kallsyms`, `llvm-nm`, `llvm-readelf`, `llvm-objdump` to verify function names/struct offsets/ABI.
+2. Patch the source in a KazeSU fork checkout, e.g. `/tmp/opencode/kaze-up/kernel/...` (or `/tmp/opencode/kazesu-fork` at tag `v1.0.2`).
+3. Export the change as a patch (`git diff` → e.g. `cm7-timing.patch`) and apply it in a clean clone during a build.
+4. Build with the DDK container (Actions on `kilvz/KernelSU` were used because `kilvz/KazeSU` Actions are disabled):
+   - Image: `ghcr.io/ylarod/ddk-min:android14-6.1-20260828`
+   - Steps: clone `KazeSU/KazeSU` tag `v1.0.2` → `git apply cm7-timing.patch` → in `kernel/`:
+     ```sh
+     CONFIG_KSU=m CONFIG_KSU_MULTI_MANAGER_SUPPORT=y CONFIG_KSU_TRACEPOINT_HOOK=y CC=clang make
+     llvm-strip -d kernelsu.ko
+     ```
+   - Download the artifact to `/home/sppg-wasian/tmp/...`.
+5. Verify:
+   - `llvm-readelf -n kernelsu.ko` → build-id
+   - `llvm-nm` → expected replaced symbols
+   - `strings` → expected log strings
+   - `sha256sum` → record exact asset hash
+6. Copy the rebuilt `.ko` into `app/src/main/assets/` (and update any build-id/hash table in `MainActivity.java` if applicable).
+7. **Revert the temporary workflow commit** in `kilvz/KernelSU` back to `51c7c85aa0b32e3513aa45217ae8faecbe7e8fd4` and verify it is reverted.
+8. Publish the LKM to the KazeSU fork release and the APK to RebirthRoot; keep only the latest release.
+
+For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the exact known-good hashes in this file.
+
+### Userspace `.so` / KazeZygisk binaries
+
+- KazeZygisk's `libkazezygisk.so`, `libkazezygisk32.so`, `kazezygisk-ptrace32/64`, and `kazezygiskd32/64` come from the KazeZygisk project and are embedded into KazeSU's `libksud.so`/manager build. They are built by KazeZygisk's Gradle/Rust toolchain, then packaged by the KazeSU build; they are not edited in-place in the installed APK.
+- If a change is ever needed in KazeZygisk:
+  1. Patch source in `/tmp/opencode/kazezygisk` (or KazeSU/KazeZygisk).
+  2. Build the KazeZygisk release payload with its Gradle/Rust toolchain.
+  3. Rebuild KazeSU's manager/`libksud.so` with the updated payload (or let the KazeSU CI do it).
+  4. Verify staged payload hashes against `kazezygisk-manifest.sha256`.
+- For `libcm7diag.so` (Diagnostics native binary in newer builds), source is `/tmp/opencode/cm7diag/native/diag.c`; rebuild statically with:
+  ```sh
+  /home/sppg-wasian/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang \
+    -static -O2 -o libdiag.so native/diag.c
+  ```
+  then copy to `app/src/main/jniLibs/arm64-v8a/libcm7diag.so`. Do not hex-edit it.
+
+### If binary patching an existing ELF is unavoidable
+
+1. Make a backup and record `sha256sum`.
+2. Use `llvm-readelf -S -n`, `llvm-nm`, `llvm-objdump -d`, `strings` to locate the exact function/string/byte sequence in the *same* binary version; never reuse offsets from another build.
+3. If patching a file offset, translate the virtual address to file offset using the matching `PT_LOAD`/section mapping.
+4. Keep replacement instruction/string length identical; update branch immediates only when the instruction layout is preserved.
+5. Verify with `llvm-objdump -d` around the patch and `llvm-readelf -n` (build-id changes).
+6. Repackage an APK only after `zipalign` + signing with the proper key; verify with `apksigner verify` before installing.
+7. Prefer source rebuild whenever possible; binary patching risks CFI/PAC/ABI corruption and is easy to break across updates.
+
+### Executables embedded as assets
+
+- `pwn_stage-143466-cm7`, `pwn_stage-cm7`, `probe_tracefs-cm7`, `socket_holder`, `rebirth_su` are built from C sources in the repo/exploit directories; they are not `.so` files and are copied as assets/executables.
+- Do not `chmod`/strip/overwrite them without rechecking their sha256 and rebuild origin; several have strict kernel exploit offsets and must match the target kernel.
+
 ## Current worktrees / files
 
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
