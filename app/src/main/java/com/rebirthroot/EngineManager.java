@@ -653,6 +653,18 @@ public final class EngineManager {
         }
     }
 
+    /** Install the read-only tracefs capability probe for device diagnostics. */
+    public boolean installProbeTracefsBlocking() {
+        final IRebirthService current = service;
+        if (current == null) return false;
+        try {
+            installAsset(current, "probe_tracefs", "/data/local/tmp/rebirthroot/probe_tracefs");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public boolean isKernelSuLoaded() { return ksuLoaded; }
 
     public boolean checkKernelSuLoadedBlocking() {

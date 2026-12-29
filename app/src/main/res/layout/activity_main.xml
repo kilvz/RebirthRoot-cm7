@@ -1081,6 +1081,20 @@
                             android:textSize="12sp"
                             app:cornerRadius="14dp"
                             app:strokeColor="@color/stroke" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnDeviceDiagnoseRequest"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:minHeight="38dp"
+                            android:text="Diagnose &amp; request device support (GitHub)"
+                            android:textAllCaps="false"
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            app:cornerRadius="14dp"
+                            app:strokeColor="@color/stroke" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

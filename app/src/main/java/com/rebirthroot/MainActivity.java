@@ -148,6 +148,8 @@ public class MainActivity extends AppCompatActivity {
     private String handoffProgressText = "";
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
+    private boolean deviceDiagnosisRunning;
+    private final ExecutorService diagnosticsExecutor = Executors.newSingleThreadExecutor();
     private boolean hardeningBusy;
     private boolean autoHardening = true;
     private final StringBuilder liveHandoffLog = new StringBuilder();
@@ -424,6 +426,7 @@ public class MainActivity extends AppCompatActivity {
         main.removeCallbacks(rootTerminalDraftRender);
         main.removeCallbacks(rebootWatchdog);
         if (suPickerDialog != null) suPickerDialog.dismiss();
+        diagnosticsExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -548,6 +551,51 @@ public class MainActivity extends AppCompatActivity {
         if (message != null) message.setTextIsSelectable(true);
     }
 
+    private void diagnoseAndRequestDeviceSupport() {
+        if (deviceDiagnosisRunning) return;
+        deviceDiagnosisRunning = true;
+        b.btnDeviceDiagnoseRequest.setEnabled(false);
+        b.btnDeviceDiagnoseRequest.setText("Diagnosing device…");
+        diagnosticsExecutor.execute(() -> {
+            DeviceDiagnostics.Result result;
+            try {
+                result = DeviceDiagnostics.collect(engine);
+            } catch (Throwable t) {
+                String msg = "RebirthRoot device diagnostics failed: " + t;
+                String title = "Device support request: " + Build.MANUFACTURER + " " + Build.MODEL;
+                String url = Uri.parse(DeviceDiagnostics.REPO_URL + "/issues/new")
+                        .buildUpon()
+                        .appendQueryParameter("title", title)
+                        .appendQueryParameter("body", msg)
+                        .build()
+                        .toString();
+                result = new DeviceDiagnostics.Result(title, msg, url, false);
+            }
+            final DeviceDiagnostics.Result finalResult = result;
+            main.post(() -> {
+                if (b == null) return;
+                deviceDiagnosisRunning = false;
+                b.btnDeviceDiagnoseRequest.setEnabled(true);
+                b.btnDeviceDiagnoseRequest.setText("Diagnose & request device support (GitHub)");
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText(
+                            "RebirthRoot device diagnostics", finalResult.fullReport));
+                }
+                boolean opened = openUrl(finalResult.issueUrl);
+                if (opened) {
+                    Toast.makeText(this, finalResult.shellAvailable
+                                    ? "GitHub device request opened — full diagnostics copied to clipboard"
+                                    : "GitHub request opened — Shizuku not connected, shell checks skipped",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    showSurveyDialog(finalResult.fullReport);
+                }
+            });
+        });
+    }
+
     private void setupSuManagerUi() {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, SuManagerSupport.LABELS);
@@ -665,6 +713,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
         b.btnDeviceSurvey.setOnClickListener(v -> collectDeviceSurvey());
+        b.btnDeviceDiagnoseRequest.setOnClickListener(v -> diagnoseAndRequestDeviceSupport());
         b.aboutRepoText.setOnClickListener(v ->
                 openUrl(REPO_URL));
         b.tabHome.setOnClickListener(v -> {
@@ -724,11 +773,13 @@ public class MainActivity extends AppCompatActivity {
         b.btnCmdClear.setOnClickListener(v -> clearRootTerminal());
     }
 
-    private void openUrl(String url) {
+    private boolean openUrl(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            return true;
         } catch (Throwable t) {
             Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show();
+            return false;
         }
     }
 

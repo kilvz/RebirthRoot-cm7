@@ -30,7 +30,7 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix9-cm7` (versionCode 390).**
+- **Canonical known-good build: `v1.4.29-fix10-cm7` (versionCode 391).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -114,6 +114,11 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Keeps only manual KazeSU-only buttons (Repair KazeZygisk, Repair KazeSU manager) and the manual reboot-request fix.
    - **Do not reintroduce fix4 manual-hide default, fix6 socket holder, fix7 automatic manager restarts/probing, or fix8 service.sh edits on v1.4.29.**
 
+14. **Device diagnosis + GitHub support request (fix10)**
+   - Device info card adds **Diagnose & request device support (GitHub)**.
+   - Runs read-only Shizuku-shell diagnostics for device/build/firmware props, kernel/BTF hash, kallsyms, slabinfo, sysctls, kernel config, tracefs event IDs, and a temporary bundled `probe_tracefs` binary (removed afterwards); copies full report to clipboard and opens a prefilled GitHub issue in `kilvz/RebirthRoot-cm7`.
+   - Does not alter handoff/hardening/stealth path; all CRITICAL fix1 invariants remain intact.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -146,8 +151,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=390 \
-REBIRTH_VERSION_NAME=v1.4.29-fix9-cm7 \
+REBIRTH_VERSION_CODE=391 \
+REBIRTH_VERSION_NAME=v1.4.29-fix10-cm7 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -159,7 +164,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 390 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 391 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -187,7 +192,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix9/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix10/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -252,7 +257,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix9.apk` — latest fixed build (rollback to fix1 SUSFS/stealth/handoff; manual repair + reboot fix only).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix10.apk` — latest build (fix1 stealth/handoff + device diagnosis/GitHub device-support request button).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix9.apk` — previous fix build (rollback to fix1 SUSFS/stealth/handoff).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix8.apk` — regressed build (do not use).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix7.apk` — previous fix build (KazeSU stealth/preview detection + repair button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix6.apk` — previous fix build (reboot fix, keep-root-alive socket holder, root-assignment reset after reboot).
