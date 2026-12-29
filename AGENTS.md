@@ -205,6 +205,7 @@ Notes:
 ## Release / publishing
 
 - GitHub repo: `kilvz/RebirthRoot-cm7`
+- Release asset order: prefix the APK asset with `00-` (currently `00-RebirthRoot-cm7.apk`) so GitHub's alphabetical asset list shows the APK first; keep other assets after it.
 - Only **latest** GitHub release is kept visible; delete previous release + tag after uploading new assets (user requirement).
 - GitHub auth token is local at `/home/sppg-wasian/tmp/new_gh_token.txt` (expires; refresh via device flow if needed).
   - Token is not in this repo; do not commit tokens/secrets.
