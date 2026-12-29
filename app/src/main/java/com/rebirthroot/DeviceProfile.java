@@ -16,6 +16,8 @@ final class DeviceProfile {
             "6.1.162-android14-11-g65896c4edca1-ab15242664";
     static final String CM7_KERNEL =
             "6.1.157-android14-11-ga8b0b542991e-ab15601211";
+    static final String X6880_KERNEL =
+            "5.10.246-android12-9-00016-g101c234ed89f-ab15260231";
 
     static final DeviceProfile PONG = new DeviceProfile(
             "pong-b41-261014-1615",
@@ -47,6 +49,16 @@ final class DeviceProfile {
             "profiles/cm7-16.3.0.165/pwn_stage_143466",
             true);
 
+    static final DeviceProfile X6880 = new DeviceProfile(
+            "infinix-x6880-15.1.2.200",
+            "Infinix Hot 50 Pro+ — X6880",
+            "Infinix-X6880",
+            "X6880-15.1.2.200(OP001PF001AZ)",
+            X6880_KERNEL,
+            null,
+            "profiles/infinix-x6880-15.1.2.200/pwn_stage_143466",
+            true);
+
     final String id;
     final String label;
     final String codename;
@@ -75,6 +87,7 @@ final class DeviceProfile {
         if (PONG_KERNEL.equals(kernel) && matchesDevice("Pong")) return PONG;
         if (TETRIS_KERNEL.equals(kernel) && matchesDevice("Tetris")) return TETRIS;
         if (CM7_KERNEL.equals(kernel) && matchesDevice("TECNO-CM7")) return CM7;
+        if (X6880_KERNEL.equals(kernel) && matchesDevice("Infinix-X6880")) return X6880;
         return null;
     }
 
@@ -93,7 +106,9 @@ final class DeviceProfile {
 
     /** True only when a compiled exploit is both bundled and enabled for this build. */
     boolean hasExploitProfile() {
-        return exploitEnabled && exploitAsset != null && !exploitAsset.isEmpty();
+        return exploitEnabled
+                && ((exploitAsset != null && !exploitAsset.isEmpty())
+                || (exploitAsset143466 != null && !exploitAsset143466.isEmpty()));
     }
 
     /** Asset for a specific exploit method, or null when this profile cannot run it. */

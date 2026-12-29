@@ -30,7 +30,8 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
+- **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
+- **Current build: `v2.0.2` (versionCode 395) adds experimental Infinix X6880 / kernel 5.10.246 support; CM7 path is unchanged, X6880 is pending on-device validation.**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -127,6 +128,15 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Version is now `2.0.1` (versionCode 394).
    - **GitHub Issues must stay enabled on `kilvz/RebirthRoot-cm7`** (`has_issues=true`); otherwise the Diagnose button's `/issues/new` URL returns GitHub 404. Enabled on 2026-12-29. The browser must be signed in to GitHub to submit the prefilled issue.
 
+16. **Infinix X6880 5.10.246 profile + 143466 port (v2.0.2, experimental)**
+   - Added `DeviceProfile.X6880` (`infinix-x6880-15.1.2.200`, device `Infinix-X6880`, kernel `5.10.246-android12-9-00016-g101c234ed89f-ab15260231`, build `X6880-15.1.2.200(OP001PF001AZ)`). Only CVE-2026-143466 is enabled; 143204 is not ported for X6880. `DeviceProfile.hasExploitProfile()` now accepts either exploit asset.
+   - Exact X6880 `boot200.img` was reconstructed offline from OTA 10693 (incremental 128002 -> 200001) using `unpayload` with build-128 boot as source. Kernel `Image`/config were extracted; kallsyms recovered with `vmlinux-to-elf`; struct offsets obtained by compiling AOSP common `android12-5.10-2025-12_r4` with the device config and cross-checking disassembly.
+   - X6880 exploit source lives in `exploit-143466-x6880/`; asset is `app/src/main/assets/profiles/infinix-x6880-15.1.2.200/pwn_stage_143466` (sha256 `a61669af4300da30b318834e384401062751d5afb7d8a94f149b59044ed8f7de`).
+   - Key X6880 params: classic CFI jump-table stubs `sock_rfree.cfi_jt=0xffffffc00983dce8`, `__sock_wfree.cfi_jt=0xffffffc00983dcf8`; `selinux_state=0xffffffc00aa53b90`, `init_task=0xffffffc00a7abe80`, `prepare_creds=0xffffffc008185838`; trace event IDs `kmem_cache_alloc=255`, `mm_page_alloc=258`, `inet_sock_set_state=917` (derived from `_ftrace_events` registration order; 15 built-in events consume no ID); 5.10 `mm_page_alloc` raw record is 36 bytes with gfp at +24 and migratetype at +28; `cred_jar` object_size 168; `tcp6_sock` object_size 2496, pinfo offset 0x928, slab stride 2560, 12 objects per order-3 slab; `task_struct` tasks 0x4c8 / cred 0x780.
+   - `probe_tracefs` now always tests writable `rss_stat/trigger` actions and reads `sched/sched_switch/id` + `kmem/rss_stat/id`; X6880 expected IDs are 106 and 264. Diagnostics also print `TCPv6`, `TCP`, and `cred_jar` slabinfo lines.
+   - **Handoff caveat:** the bundled `android14-6.1_*` KazeSU/SUSFS LKMs are **not** compatible with X6880's 5.10.246 kernel. X6880 can currently reach in-memory root via the 143466 exploit/root_payload, but persistent KazeSU manager handoff requires a separate 5.10.246 LKM build (not yet done). Do not replace the known-good 6.1 LKM assets for CM7.
+   - All CRITICAL v1.4.29-fix1 CM7 stealth/handoff invariants remain unchanged.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -159,8 +169,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=394 \
-REBIRTH_VERSION_NAME=2.0.1 \
+REBIRTH_VERSION_CODE=395 \
+REBIRTH_VERSION_NAME=2.0.2 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -172,7 +182,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 394 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 395 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -265,7 +275,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.1.apk` — latest build v2.0.1 (versionCode 394; fix1 stealth/handoff + Diagnose + auto update card + clean Gradle build).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.2.apk` — current build v2.0.2 (versionCode 395; adds experimental Infinix X6880 5.10.246 143466 profile, CM7 path unchanged).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.1.apk` — last on-device-confirmed CM7 build v2.0.1 (versionCode 394; fix1 stealth/handoff + Diagnose + auto update card + clean Gradle build).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix10.apk` — previous build (device diagnosis/GitHub support button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix9.apk` — previous fix build (rollback to fix1 SUSFS/stealth/handoff).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix8.apk` — regressed build (do not use).

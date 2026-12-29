@@ -147,7 +147,8 @@ final class DeviceDiagnostics {
         appendKey(r, "known_profiles",
                 "pong=" + DeviceProfile.PONG_KERNEL
                         + " | tetris=" + DeviceProfile.TETRIS_KERNEL
-                        + " | cm7=" + DeviceProfile.CM7_KERNEL);
+                        + " | cm7=" + DeviceProfile.CM7_KERNEL
+                        + " | x6880=" + DeviceProfile.X6880_KERNEL);
         r.append('\n');
         r.append("### What is needed to add this device\n");
         r.append("- Exact kernel image/`vmlinux` + BTF matching the kernel release/fingerprint above.\n");
@@ -188,7 +189,7 @@ final class DeviceDiagnostics {
                 "[ -d \"$TR\" ] || TR=/sys/kernel/debug/tracing",
                 "echo \"trace_root=$TR\"",
                 "ls -ldZ \"$TR\" 2>&1",
-                "for e in kmem/mm_page_alloc kmem/kmem_cache_alloc sock/inet_sock_set_state; do printf 'event_%s=' \"$e\"; cat \"$TR/events/$e/id\" 2>&1; done",
+                "for e in kmem/mm_page_alloc kmem/kmem_cache_alloc sock/inet_sock_set_state sched/sched_switch kmem/rss_stat; do printf 'event_%s=' \"$e\"; cat \"$TR/events/$e/id\" 2>&1; done",
                 "echo '## tracefs probe'",
                 "if [ -x /data/local/tmp/rebirthroot/probe_tracefs ]; then /data/local/tmp/rebirthroot/probe_tracefs 2>&1; echo \"probe_exit=$?\"; else echo probe_tracefs_missing; fi",
                 "rm -f /data/local/tmp/rebirthroot/probe_tracefs 2>/dev/null",
@@ -198,7 +199,7 @@ final class DeviceDiagnostics {
                 "head -3 /proc/kallsyms 2>&1",
                 "grep -E ' (init_task|prepare_creds|commit_creds|selinux_state)$' /proc/kallsyms 2>&1 | head -5",
                 "echo '## slabinfo'",
-                "grep -E '^(skbuff_fclone_cache|skbuff_head_cache|kmalloc-(1k|2k|512|256)) ' /proc/slabinfo 2>&1",
+                "grep -E '^(skbuff_fclone_cache|skbuff_head_cache|kmalloc-(1k|2k|512|256)|TCPv6|TCP|cred_jar) ' /proc/slabinfo 2>&1",
                 "echo '## kernel config'",
                 "if [ -r /proc/config.gz ]; then zcat /proc/config.gz 2>/dev/null | grep -E '^(CONFIG_ARM64_VA_BITS|CONFIG_ARM64_4K_PAGES|CONFIG_ARM64_16K_PAGES|CONFIG_ARM64_64K_PAGES|CONFIG_CFI_CLANG|CONFIG_CFI_PERMISSIVE|CONFIG_KASAN|CONFIG_KCSAN|CONFIG_DEBUG_INFO_BTF|CONFIG_RANDOMIZE_BASE|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL|CONFIG_IO_URING|CONFIG_BPF_UNPRIV_DEFAULT_OFF|CONFIG_USERFAULTFD|CONFIG_STATIC_USERMODEHELPER)=' 2>&1; else echo proc_config_gz=unreadable; fi",
                 "echo '## props'",
