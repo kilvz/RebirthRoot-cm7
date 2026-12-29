@@ -201,8 +201,9 @@ final class SuManagerSupport {
         s.append("else MISS=1; fi\n");
         s.append("[ -x \"$H\" ] || MISS=1\n");
         if (loadPatchedKernel) {
-            s.append("for f in ").append(lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset);
-            if (includeSusfsGuard) s.append(" android14-6.1_susfs_guard_lkm.ko");
+            s.append("for f in ").append(lkmAsset == null
+                    ? EngineManager.activeKernelsuLkmAsset() : lkmAsset);
+            if (includeSusfsGuard) s.append(" ").append(EngineManager.activeSusfsLkmAsset());
             s.append("; do\n");
             s.append("  T=\"$D/$f\"; C=\"$CACHE/$f\"\n");
             s.append("  if [ -s \"$C\" ]; then\n");
@@ -286,7 +287,8 @@ final class SuManagerSupport {
      * enforcing; the app only needs the loader output to know it succeeded.
      */
     static String buildModuleLoadScript(String lkmAsset) {
-        String asset = lkmAsset == null ? EngineManager.KERNELSU_LKM_ASSET : lkmAsset;
+        String asset = lkmAsset == null
+                ? EngineManager.activeKernelsuLkmAsset() : lkmAsset;
         StringBuilder s = new StringBuilder();
         s.append("D=/data/local/tmp/rebirthroot\n");
         s.append("H=\"$D/rebirth_su\"\n");

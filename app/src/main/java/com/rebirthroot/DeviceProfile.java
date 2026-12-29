@@ -57,7 +57,10 @@ final class DeviceProfile {
             X6880_KERNEL,
             null,
             "profiles/infinix-x6880-15.1.2.200/pwn_stage_143466",
-            true);
+            true,
+            "android12-5.10_kernelsu.ko",
+            "android14-6.1_kernelsu_bakasu.ko",
+            "android12-5.10_susfs_guard_lkm.ko");
 
     final String id;
     final String label;
@@ -67,10 +70,25 @@ final class DeviceProfile {
     final String exploitAsset;
     final String exploitAsset143466;
     final boolean exploitEnabled;
+    final String kernelSuLkmAsset;
+    final String bakasuLkmAsset;
+    final String susfsGuardLkmAsset;
 
     private DeviceProfile(String id, String label, String codename, String expectedBuild,
                           String kernelRelease, String exploitAsset,
                           String exploitAsset143466, boolean exploitEnabled) {
+        this(id, label, codename, expectedBuild, kernelRelease, exploitAsset,
+                exploitAsset143466, exploitEnabled,
+                "android14-6.1_kernelsu.ko",
+                "android14-6.1_kernelsu_bakasu.ko",
+                "android14-6.1_susfs_guard_lkm.ko");
+    }
+
+    private DeviceProfile(String id, String label, String codename, String expectedBuild,
+                          String kernelRelease, String exploitAsset,
+                          String exploitAsset143466, boolean exploitEnabled,
+                          String kernelSuLkmAsset, String bakasuLkmAsset,
+                          String susfsGuardLkmAsset) {
         this.id = id;
         this.label = label;
         this.codename = codename;
@@ -79,6 +97,9 @@ final class DeviceProfile {
         this.exploitAsset = exploitAsset;
         this.exploitAsset143466 = exploitAsset143466;
         this.exploitEnabled = exploitEnabled;
+        this.kernelSuLkmAsset = kernelSuLkmAsset;
+        this.bakasuLkmAsset = bakasuLkmAsset;
+        this.susfsGuardLkmAsset = susfsGuardLkmAsset;
     }
 
     /** Returns null when this device/kernel has no known profile. */

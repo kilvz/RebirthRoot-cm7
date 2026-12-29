@@ -200,6 +200,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static String buildManualHardenScript(String ksudPath, boolean auto,
                                                   boolean ensureZygisk) {
+        String guardAsset = EngineManager.activeSusfsLkmAsset();
         StringBuilder s = new StringBuilder();
         s.append(SuManagerSupport.ksudPrelude(ksudPath));
         s.append("if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n");
@@ -228,7 +229,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("fi\n");
         s.append("mkdir -p /data/adb/modules/kazezygisk_hide\n");
         s.append("rm -f /data/adb/modules/kazezygisk_hide/post-fs-data.sh \\\n");
-        s.append("  /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko \\\n");
+        s.append("  /data/adb/modules/kazezygisk_hide/").append(guardAsset).append(" \\\n");
         s.append("  /data/adb/modules/kazezygisk_hide/load.log\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n");
         s.append("id=kazezygisk_hide\nname=KazeZygisk dir relabel\nversion=v1\nversionCode=1\nauthor=RebirthRoot\ndescription=Relabel /data/system/kazezygisk so untrusted apps cannot stat it\nPROP\n");
@@ -246,10 +247,13 @@ public class MainActivity extends AppCompatActivity {
 
     private static String buildSusfsHardenScript(String cacheLkmPath, String ksudPath,
                                                  boolean auto, boolean ensureZygisk) {
+        String guardAsset = EngineManager.activeSusfsLkmAsset();
+        String guardPath = EngineManager.lkmPath(guardAsset);
+        String guardModulePath = "/data/adb/modules/kazezygisk_hide/" + guardAsset;
         StringBuilder s = new StringBuilder();
         s.append(SuManagerSupport.ksudPrelude(ksudPath));
         s.append("if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n");
-        s.append("LKM=").append(EngineManager.SUSFS_LKM_PATH).append("\n");
+        s.append("LKM=").append(guardPath).append("\n");
         s.append("if [ ! -s \"$LKM\" ]; then\n");
         s.append("  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
         s.append("  cp ").append(SuManagerSupport.shellQuote(cacheLkmPath == null ? "" : cacheLkmPath)).append(" \"$LKM\" 2>/dev/null\n");
@@ -296,12 +300,13 @@ public class MainActivity extends AppCompatActivity {
         s.append("# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n");
         s.append("rm -rf /data/adb/modules/kazezygisk_hide\n");
         s.append("mkdir -p /data/adb/modules/kazezygisk_hide\n");
-        s.append("cp \"$LKM\" /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n");
-        s.append("chmod 644 /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko\n");
+        s.append("cp \"$LKM\" ").append(guardModulePath).append("\n");
+        s.append("chmod 644 ").append(guardModulePath).append("\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n");
         s.append("id=kazezygisk_hide\nname=KazeZygisk SUSFS hide\nversion=v2\nversionCode=2\nauthor=RebirthRoot\ndescription=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\nPROP\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n");
-        s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod /data/adb/modules/kazezygisk_hide/android14-6.1_susfs_guard_lkm.ko >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\nSVC\n");
+        s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod ");
+        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\nSVC\n");
         s.append("chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n");
         s.append("chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n");
         s.append("\n");
@@ -1932,10 +1937,10 @@ public class MainActivity extends AppCompatActivity {
         int lkmStaged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
         boolean lkmForce = lkmStaged != BuildConfig.VERSION_CODE;
         if (kaze) {
-            extractAssetToCache(EngineManager.KERNELSU_LKM_ASSET, lkmForce);
-            extractAssetToCache(EngineManager.SUSFS_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.activeKernelsuLkmAsset(), lkmForce);
+            extractAssetToCache(EngineManager.activeSusfsLkmAsset(), lkmForce);
         } else {
-            extractAssetToCache(EngineManager.BAKASU_LKM_ASSET, lkmForce);
+            extractAssetToCache(EngineManager.activeBakasuLkmAsset(), lkmForce);
         }
         if (lkmForce && prefs != null) {
             prefs.edit().putInt("staged_lkm_version", BuildConfig.VERSION_CODE).apply();
@@ -1944,7 +1949,7 @@ public class MainActivity extends AppCompatActivity {
 
     private File extractSusfsLkmAsset() throws Exception {
         int staged = prefs == null ? -1 : prefs.getInt("staged_lkm_version", -1);
-        return extractAssetToCache(EngineManager.SUSFS_LKM_ASSET,
+        return extractAssetToCache(EngineManager.activeSusfsLkmAsset(),
                 staged != BuildConfig.VERSION_CODE);
     }
 
@@ -2479,7 +2484,8 @@ public class MainActivity extends AppCompatActivity {
         final boolean bakaSu = kind == SuManagerSupport.ManagerKind.BAKASU;
         final boolean patchedLkm = kazeSu || bakaSu;
         final String patchedLkmAsset = kazeSu
-                ? EngineManager.KERNELSU_LKM_ASSET : EngineManager.BAKASU_LKM_ASSET;
+                ? EngineManager.activeKernelsuLkmAsset()
+                : EngineManager.activeBakasuLkmAsset();
         final boolean avcSpoof = SuManagerSupport.supportsAvcSpoof(kind);
         final boolean knownManager = SuManagerSupport.knownLateLoadManager(kind);
         final boolean doHardening = autoHardening;

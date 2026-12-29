@@ -47,6 +47,25 @@ public final class EngineManager {
     public static final String BAKASU_LKM_ASSET = "android14-6.1_kernelsu_bakasu.ko";
     public static final String BAKASU_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_kernelsu_bakasu.ko";
+
+    static String activeKernelsuLkmAsset() {
+        DeviceProfile p = DeviceProfile.current();
+        return p != null && p.kernelSuLkmAsset != null ? p.kernelSuLkmAsset : KERNELSU_LKM_ASSET;
+    }
+
+    static String activeSusfsLkmAsset() {
+        DeviceProfile p = DeviceProfile.current();
+        return p != null && p.susfsGuardLkmAsset != null ? p.susfsGuardLkmAsset : SUSFS_LKM_ASSET;
+    }
+
+    static String activeBakasuLkmAsset() {
+        DeviceProfile p = DeviceProfile.current();
+        return p != null && p.bakasuLkmAsset != null ? p.bakasuLkmAsset : BAKASU_LKM_ASSET;
+    }
+
+    static String lkmPath(String asset) {
+        return "/data/local/tmp/rebirthroot/" + asset;
+    }
     public static final int ROOT_SHELL_PORT = 14444;
     public static final int SHIZUKU_REQUEST_CODE = 4107;
 
@@ -602,7 +621,8 @@ public final class EngineManager {
         final IRebirthService current = service;
         if (current == null) return false;
         try {
-            installAsset(current, SUSFS_LKM_ASSET, SUSFS_LKM_PATH);
+            String asset = activeSusfsLkmAsset();
+            installAsset(current, asset, lkmPath(asset));
             return true;
         } catch (Throwable t) {
             lastError = "susfs lkm install: " + t;
@@ -614,7 +634,8 @@ public final class EngineManager {
         final IRebirthService current = service;
         if (current == null) return false;
         try {
-            installAsset(current, KERNELSU_LKM_ASSET, KERNELSU_LKM_PATH);
+            String asset = activeKernelsuLkmAsset();
+            installAsset(current, asset, lkmPath(asset));
             return true;
         } catch (Throwable t) {
             lastError = "kernelsu lkm install: " + t;
@@ -626,7 +647,8 @@ public final class EngineManager {
         final IRebirthService current = service;
         if (current == null) return false;
         try {
-            installAsset(current, BAKASU_LKM_ASSET, BAKASU_LKM_PATH);
+            String asset = activeBakasuLkmAsset();
+            installAsset(current, asset, lkmPath(asset));
             return true;
         } catch (Throwable t) {
             lastError = "bakasu lkm install: " + t;
