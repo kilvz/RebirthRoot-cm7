@@ -30,7 +30,7 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 
 ## Status / canonical baseline
 
-- **Canonical known-good build: `v1.4.29-fix10-cm7` (versionCode 391).**
+- **Canonical known-good build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -119,6 +119,13 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Runs read-only Shizuku-shell diagnostics for device/build/firmware props, kernel/BTF hash, kallsyms, slabinfo, sysctls, kernel config, tracefs event IDs, and a temporary bundled `probe_tracefs` binary (removed afterwards); copies full report to clipboard and opens a prefilled GitHub issue in `kilvz/RebirthRoot-cm7`.
    - Does not alter handoff/hardening/stealth path; all CRITICAL fix1 invariants remain intact.
 
+15. **Unsupported-device Diagnose button + auto update card + version 2.0.1 (fix11/fix12)**
+   - Main **Exploit** button becomes **Diagnose** when the device/kernel has no supported profile; tapping runs the diagnostic + prefilled GitHub device request.
+   - GitHub device-request issue URL keeps only a short device summary (full diagnostics copied to clipboard) to avoid GitHub's "Whoops" error page.
+   - **Auto update card** checks GitHub latest release on launch (6 h throttle), with Download APK / Release page / Dismiss and a manual **Check for updates** button in About.
+   - AGP upgraded 9.1.1 -> 9.5.3 and obsolete `android:extractNativeLibs` removed from manifest; `assembleRelease --warning-mode all` is clean of Gradle/manifest warnings.
+   - Version is now `2.0.1` (versionCode 394).
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -151,8 +158,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=391 \
-REBIRTH_VERSION_NAME=v1.4.29-fix10-cm7 \
+REBIRTH_VERSION_CODE=394 \
+REBIRTH_VERSION_NAME=2.0.1 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -164,7 +171,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 391 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 394 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -192,7 +199,7 @@ Notes:
 - Telegram delivery (user previously requested builds sent there):
   - Bot `@wsi777bot`; delivery chat ID was stored in OpenCode session history; do not commit bot token/chat ID.
   - Use Telegram Bot API `sendDocument` with `chat_id` and APK file; user expects the APK delivered there when asked.
-- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel1429fix10/` and include APK + v1.4.29 LKMs + exploit binaries.
+- Release assets for v1.4.29-fix1 were prepared at `/home/sppg-wasian/tmp/rel201/` and include APK + v1.4.29 LKMs + exploit binaries.
 
 ## How native binaries (`.so` / `.ko`) are patched/built
 
@@ -257,7 +264,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix10.apk` — latest build (fix1 stealth/handoff + device diagnosis/GitHub device-support request button).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.1.apk` — latest build v2.0.1 (versionCode 394; fix1 stealth/handoff + Diagnose + auto update card + clean Gradle build).
+- `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix10.apk` — previous build (device diagnosis/GitHub support button).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix9.apk` — previous fix build (rollback to fix1 SUSFS/stealth/handoff).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix8.apk` — regressed build (do not use).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix7.apk` — previous fix build (KazeSU stealth/preview detection + repair button).

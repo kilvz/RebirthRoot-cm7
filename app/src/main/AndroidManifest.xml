@@ -17,7 +17,6 @@
         android:label="RebirthRoot"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
-        android:extractNativeLibs="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.RebirthRoot">
 

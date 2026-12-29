@@ -53,9 +53,17 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.rebirthroot.databinding.ActivityMainBinding;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -69,6 +77,9 @@ public class MainActivity extends AppCompatActivity {
     private static final int PASSES = 8;
     private static final long MIN_BOOT_AGE_MS = 120_000L;
     private static final String REPO_URL = "https://github.com/kilvz/RebirthRoot-cm7";
+    private static final String LATEST_RELEASE_API =
+            "https://api.github.com/repos/kilvz/RebirthRoot-cm7/releases/latest";
+    private static final long UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
 
     private static final String EXPLOIT_SCRIPT_143204 =
             "# RebirthRoot engine — CVE-2026-143204\n" +
@@ -150,6 +161,13 @@ public class MainActivity extends AppCompatActivity {
     private boolean surveyRunning;
     private boolean deviceDiagnosisRunning;
     private final ExecutorService diagnosticsExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
+    private boolean updateChecking;
+    private boolean updateAvailable;
+    private String updateTag = "";
+    private String updateDetailText = "";
+    private String updateDownloadUrl = "";
+    private String updateReleaseUrl = REPO_URL;
     private boolean hardeningBusy;
     private boolean autoHardening = true;
     private final StringBuilder liveHandoffLog = new StringBuilder();
@@ -393,6 +411,7 @@ public class MainActivity extends AppCompatActivity {
 
         engine.setListener(engineListener);
         renderAll();
+        checkForUpdates(false);
     }
 
     @Override
@@ -400,6 +419,7 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         if (b != null) {
             renderAll();
+            checkForUpdates(false);
             rootProbeActive = true;
             main.removeCallbacks(rootProbeTicker);
             main.post(rootProbeTicker);
@@ -427,6 +447,7 @@ public class MainActivity extends AppCompatActivity {
         main.removeCallbacks(rebootWatchdog);
         if (suPickerDialog != null) suPickerDialog.dismiss();
         diagnosticsExecutor.shutdownNow();
+        updateExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -556,6 +577,10 @@ public class MainActivity extends AppCompatActivity {
         deviceDiagnosisRunning = true;
         b.btnDeviceDiagnoseRequest.setEnabled(false);
         b.btnDeviceDiagnoseRequest.setText("Diagnosing device…");
+        if (isDeviceUnsupported()) {
+            b.btnExploit.setEnabled(false);
+            b.btnExploit.setText("Diagnosing…");
+        }
         diagnosticsExecutor.execute(() -> {
             DeviceDiagnostics.Result result;
             try {
@@ -577,6 +602,7 @@ public class MainActivity extends AppCompatActivity {
                 deviceDiagnosisRunning = false;
                 b.btnDeviceDiagnoseRequest.setEnabled(true);
                 b.btnDeviceDiagnoseRequest.setText("Diagnose & request device support (GitHub)");
+                renderExploitButton();
                 ClipboardManager clipboard =
                         (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                 if (clipboard != null) {
@@ -712,6 +738,13 @@ public class MainActivity extends AppCompatActivity {
         b.headerGithub.setOnClickListener(v -> openUrl(REPO_URL));
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
+        b.btnCheckUpdate.setOnClickListener(v -> checkForUpdates(true));
+        b.btnUpdateDownload.setOnClickListener(v -> {
+            String target = updateDownloadUrl.isEmpty() ? updateReleaseUrl : updateDownloadUrl;
+            openUrl(target);
+        });
+        b.btnUpdateRelease.setOnClickListener(v -> openUrl(updateReleaseUrl));
+        b.btnUpdateDismiss.setOnClickListener(v -> dismissUpdate());
         b.btnDeviceSurvey.setOnClickListener(v -> collectDeviceSurvey());
         b.btnDeviceDiagnoseRequest.setOnClickListener(v -> diagnoseAndRequestDeviceSupport());
         b.aboutRepoText.setOnClickListener(v ->
@@ -783,6 +816,181 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private static final class UpdateInfo {
+        final String tag;
+        final String name;
+        final String releaseUrl;
+        final String apkUrl;
+        final String apkName;
+
+        UpdateInfo(String tag, String name, String releaseUrl, String apkUrl, String apkName) {
+            this.tag = tag;
+            this.name = name;
+            this.releaseUrl = releaseUrl;
+            this.apkUrl = apkUrl;
+            this.apkName = apkName;
+        }
+    }
+
+    private void checkForUpdates(boolean manual) {
+        if (updateChecking || prefs == null) return;
+        long now = System.currentTimeMillis();
+        if (!manual) {
+            long last = prefs.getLong("update_last_check_at", 0L);
+            if (last > 0L && now - last < UPDATE_CHECK_INTERVAL_MS) return;
+        }
+        updateChecking = true;
+        main.post(() -> {
+            if (b == null) return;
+            b.btnCheckUpdate.setEnabled(false);
+            b.btnCheckUpdate.setText("Checking…");
+        });
+        updateExecutor.execute(() -> {
+            UpdateInfo info = fetchLatestRelease();
+            main.post(() -> {
+                updateChecking = false;
+                if (b == null) return;
+                b.btnCheckUpdate.setEnabled(true);
+                b.btnCheckUpdate.setText("Check for updates");
+                if (info == null) {
+                    if (manual) {
+                        Toast.makeText(this, "Update check failed (GitHub/network unavailable)",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
+                prefs.edit().putLong("update_last_check_at", System.currentTimeMillis()).apply();
+                if (isNewerVersionTag(info.tag, BuildConfig.VERSION_NAME)) {
+                    updateAvailable = true;
+                    updateTag = info.tag;
+                    updateReleaseUrl = info.releaseUrl;
+                    updateDownloadUrl = info.apkUrl;
+                    String nameLine = (info.name.isEmpty() || info.name.equals(info.tag))
+                            ? "" : "\nRelease: " + info.name;
+                    String apkLine = info.apkUrl.isEmpty()
+                            ? "" : "\nAPK asset: " + info.apkName;
+                    updateDetailText = "Installed: " + BuildConfig.VERSION_NAME
+                            + " (" + BuildConfig.VERSION_CODE + ")\nLatest: " + info.tag
+                            + nameLine + apkLine + "\nTap Download APK to update.";
+                    if (manual) prefs.edit().remove("update_dismissed_tag").apply();
+                    renderUpdateCard();
+                    if (manual && b.updateCard.getVisibility() != View.VISIBLE) {
+                        Toast.makeText(this, "Update available: " + info.tag, Toast.LENGTH_SHORT).show();
+                    }
+                } else {
+                    updateAvailable = false;
+                    updateTag = "";
+                    updateDetailText = "";
+                    updateDownloadUrl = "";
+                    renderUpdateCard();
+                    if (manual) {
+                        Toast.makeText(this, "RebirthRoot is up to date", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        });
+    }
+
+    private void renderUpdateCard() {
+        if (b == null) return;
+        boolean dismissed = prefs != null
+                && !updateTag.isEmpty()
+                && updateTag.equals(prefs.getString("update_dismissed_tag", ""));
+        boolean show = updateAvailable && !updateTag.isEmpty() && !dismissed;
+        b.updateCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        b.updateStatus.setText("Update available: " + updateTag);
+        b.updateDetail.setText(updateDetailText);
+        b.btnUpdateDownload.setText(updateDownloadUrl.isEmpty() ? "Open release" : "Download APK");
+    }
+
+    private void dismissUpdate() {
+        if (prefs != null && !updateTag.isEmpty()) {
+            prefs.edit().putString("update_dismissed_tag", updateTag).apply();
+        }
+        renderUpdateCard();
+    }
+
+    private UpdateInfo fetchLatestRelease() {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(LATEST_RELEASE_API);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("User-Agent", "RebirthRoot-cm7/" + BuildConfig.VERSION_NAME);
+            if (conn.getResponseCode() != 200) return null;
+            StringBuilder raw = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) raw.append(line).append('\n');
+            }
+            if (raw.length() == 0) return null;
+            JSONObject root = new JSONObject(raw.toString());
+            String tag = root.optString("tag_name", "").trim();
+            if (tag.isEmpty()) return null;
+            String name = root.optString("name", "").trim();
+            String html = root.optString("html_url", REPO_URL).trim();
+            if (html.isEmpty()) html = REPO_URL;
+            String apkUrl = "";
+            String apkName = "";
+            JSONArray assets = root.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) continue;
+                    String assetName = asset.optString("name", "");
+                    String assetUrl = asset.optString("browser_download_url", "");
+                    if (assetName.toLowerCase(Locale.ROOT).endsWith(".apk")
+                            && !assetUrl.isEmpty()
+                            && (apkUrl.isEmpty()
+                            || assetName.equalsIgnoreCase("RebirthRoot-cm7.apk"))) {
+                        apkUrl = assetUrl;
+                        apkName = assetName;
+                    }
+                }
+            }
+            return new UpdateInfo(tag, name, html, apkUrl, apkName);
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static boolean isNewerVersionTag(String latest, String current) {
+        List<Integer> a = versionNumbers(latest);
+        List<Integer> b = versionNumbers(current);
+        int count = Math.max(a.size(), b.size());
+        for (int i = 0; i < count; i++) {
+            int va = i < a.size() ? a.get(i) : 0;
+            int vb = i < b.size() ? b.get(i) : 0;
+            if (va != vb) return va > vb;
+        }
+        return false;
+    }
+
+    private static List<Integer> versionNumbers(String value) {
+        List<Integer> out = new ArrayList<>();
+        if (value == null) return out;
+        StringBuilder num = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= '0' && c <= '9') {
+                num.append(c);
+            } else if (num.length() > 0) {
+                try { out.add(Integer.parseInt(num.toString())); } catch (Throwable ignored) {}
+                num.setLength(0);
+            }
+        }
+        if (num.length() > 0) {
+            try { out.add(Integer.parseInt(num.toString())); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
     private void updateCustomRowVisibility() {
         b.suCustomRow.setVisibility("other".equals(suManagerId) ? View.VISIBLE : View.GONE);
     }
@@ -817,9 +1025,18 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isDeviceUnsupported() {
+        DeviceProfile profile = DeviceProfile.current();
+        return profile == null || !profile.supportsMethod(rootMethod.id);
+    }
+
     private void handleExploitClick() {
         if (runActive || runDone) {
             showTerminal();
+            return;
+        }
+        if (isDeviceUnsupported()) {
+            diagnoseAndRequestDeviceSupport();
             return;
         }
         if (!readyToExploit) {
@@ -1024,6 +1241,7 @@ public class MainActivity extends AppCompatActivity {
             renderHandoffCard();
             renderHardeningCard();
             renderSteps();
+            renderUpdateCard();
         }
         renderTerminalStatus();
         b.deviceSelinux.setText(selinuxState);
@@ -1372,13 +1590,13 @@ public class MainActivity extends AppCompatActivity {
             detail = "A root session is active. Use Unroot & Reboot to start over.";
             color = green;
         } else if (profile == null) {
-            message = "No root profile";
-            detail = "This device and kernel are not supported by this app build.";
+            message = "Device not supported";
+            detail = "No matching profile. Tap Diagnose to collect exploit prerequisites and request support on GitHub.";
             color = red;
         } else if (!profile.supportsMethod(rootMethod.id)) {
-            message = "Method unavailable";
-            detail = profile.label + " does not support " + rootMethod.shortName
-                    + " in this build.";
+            message = "Device not supported";
+            detail = profile.label + " is survey-only for " + rootMethod.shortName
+                    + " in this build. Tap Diagnose to request support on GitHub.";
             color = red;
         } else if (runActive) {
             message = "Exploit running";
@@ -1490,12 +1708,16 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderExploitButton() {
         boolean viewing = runActive || runDone;
-        boolean active = viewing || readyToExploit;
+        DeviceProfile profile = DeviceProfile.current();
+        boolean unsupported = profile == null || !profile.supportsMethod(rootMethod.id);
+        boolean diagnose = unsupported && !viewing;
+        boolean active = viewing || readyToExploit || diagnose;
         // Once root is live there is nothing left to exploit, so the whole step goes away.
         // While a run is open the button stays as the way back into its log.
         b.stepExploitCard.setVisibility(!rootDetected || viewing ? View.VISIBLE : View.GONE);
-        b.btnExploit.setEnabled(active);
-        b.btnExploit.setText(viewing ? "View Terminal" : "Exploit");
+        b.btnExploit.setEnabled(active && !(diagnose && deviceDiagnosisRunning));
+        b.btnExploit.setText(viewing ? "View Terminal"
+                : (unsupported ? "Diagnose" : "Exploit"));
         b.btnExploit.setBackgroundTintList(ColorStateList.valueOf(ContextCompat.getColor(this,
                 active ? R.color.nothing_red : R.color.surface_high)));
         b.btnExploit.setTextColor(ContextCompat.getColor(this,
@@ -1503,7 +1725,6 @@ public class MainActivity extends AppCompatActivity {
         b.btnExploit.setStrokeWidth(active ? 0 : dp(1.5f));
         b.btnExploit.setStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(this,
                 active ? R.color.nothing_red : R.color.stroke)));
-        DeviceProfile profile = DeviceProfile.current();
         boolean canExploitAnyway = rootMethod.requiresBootSettle
                 && readinessChecked && !readyToExploit
                 && !rootDetected && !runActive && !runDone && !failedThisBoot
@@ -1551,7 +1772,8 @@ public class MainActivity extends AppCompatActivity {
         boolean rootLive = rootDetected || engine.isPwnStageAlive();
         boolean shizukuDone = engine.hasService() || rootLive;
         b.step2Title.setText(waitGated ? "Device readiness" : "No wait required");
-        b.step3Title.setText("Run " + rootMethod.shortName);
+        b.step3Title.setText(exploitAllowed
+                ? "Run " + rootMethod.shortName : "Diagnose device");
 
         boolean readyVisible = b.readinessCard.getVisibility() == View.VISIBLE;
         boolean exploitVisible = b.stepExploitCard.getVisibility() == View.VISIBLE;

@@ -13,7 +13,7 @@ final class DeviceDiagnostics {
 
     static final String REPO_URL = "https://github.com/kilvz/RebirthRoot-cm7";
     private static final String ISSUES_URL = REPO_URL + "/issues/new";
-    private static final int MAX_ISSUE_BODY = 5500;
+    private static final int MAX_ISSUE_BODY = 2500;
 
     static final class Result {
         final String title;
@@ -56,11 +56,13 @@ final class DeviceDiagnostics {
                 + " (" + safe(Build.DEVICE) + ") — "
                 + safe(System.getProperty("os.version"));
         String report = buildReport(profile, shellReport.toString());
-        String issueBody = report;
+        // GitHub rejects very long /issues/new query URLs with its error page.
+        // Keep the URL body as a concise device summary; the full report is
+        // copied to the clipboard and the dialog tells the user to paste it.
+        String issueBody = buildIssueBody(profile, shellAvailable, shellReport.toString());
         if (issueBody.length() > MAX_ISSUE_BODY) {
             issueBody = issueBody.substring(0, MAX_ISSUE_BODY)
-                    + "\n\n...(truncated for URL; full diagnostics copied to clipboard — "
-                    + "paste the remainder in a comment if needed)...";
+                    + "\n\n...(truncated; full diagnostics copied to clipboard)";
         }
         String url = Uri.parse(ISSUES_URL).buildUpon()
                 .appendQueryParameter("title", title)
@@ -68,6 +70,50 @@ final class DeviceDiagnostics {
                 .build()
                 .toString();
         return new Result(title, report, url, shellAvailable);
+    }
+
+    private static String buildIssueBody(DeviceProfile profile, boolean shellAvailable,
+                                         String shellReport) {
+        StringBuilder b = new StringBuilder();
+        b.append("### Device support request\n");
+        b.append("Please add RebirthRoot support for this device.\n\n");
+        appendKey(b, "manufacturer", safe(Build.MANUFACTURER));
+        appendKey(b, "model", safe(Build.MODEL));
+        appendKey(b, "device/product", safe(Build.DEVICE) + " / " + safe(Build.PRODUCT));
+        appendKey(b, "firmware/build", safe(Build.DISPLAY) + " / " + safe(Build.ID));
+        appendKey(b, "android", safe(Build.VERSION.RELEASE) + " (API " + Build.VERSION.SDK_INT + ")");
+        appendKey(b, "security_patch", safe(Build.VERSION.SECURITY_PATCH));
+        appendKey(b, "fingerprint", safe(Build.FINGERPRINT));
+        appendKey(b, "kernel_release", safe(System.getProperty("os.version")));
+        appendKey(b, "abi", TextUtils.join(",", Build.SUPPORTED_ABIS));
+        appendKey(b, "profile_match", profile == null ? "none" : profile.id);
+        appendKey(b, "profile_exploit_enabled",
+                profile == null ? "false" : String.valueOf(profile.hasExploitProfile()));
+        appendKey(b, "shizuku_shell", shellAvailable ? "available" : "UNAVAILABLE");
+        String btf = findFirstLine(shellReport, "/sys/kernel/btf/vmlinux");
+        if (!btf.isEmpty()) appendKey(b, "btf", btf);
+        String probe = findLastLineStarting(shellReport, "probe_exit=");
+        if (!probe.isEmpty()) appendKey(b, "tracefs_probe", probe);
+        b.append('\n');
+        b.append("### Full diagnostics\n");
+        b.append("The complete RebirthRoot diagnostic report was copied to the clipboard. "
+                + "Paste it here before submitting.\n");
+        return b.toString();
+    }
+
+    private static String findFirstLine(String text, String token) {
+        for (String line : text.split("\\R")) {
+            if (line.contains(token)) return line.trim();
+        }
+        return "";
+    }
+
+    private static String findLastLineStarting(String text, String prefix) {
+        String found = "";
+        for (String line : text.split("\\R")) {
+            if (line.startsWith(prefix)) found = line.trim();
+        }
+        return found;
     }
 
     private static String buildReport(DeviceProfile profile, String shellReport) {
