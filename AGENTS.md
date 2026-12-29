@@ -17,8 +17,9 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 - **Do not add background root probing.**
   - No repeated app-side `su`/`ksud` execution in the 2.5 s root-probe ticker (stealth/preview detection loops caused banking detection risk and overhead).
 - **Do not force-restart the KazeSU manager automatically.**
-  - No `am force-stop` / `am start` of `com.kazesu.manager*` during handoff, hardening, or late-load.
+  - RebirthRoot must not issue its own `am force-stop` / `am start` of `com.kazesu.manager*` during handoff, hardening, or late-load.
   - Manual repair buttons are allowed, but must only run when the user taps them.
+  - v2.0.5 exception (explicit user request): KazeSU's own late-load `am` calls are routed through a PATH-delayed wrapper so its automatic manager `am start` waits for KazeZygisk's zygote/system_server rearm attach to settle before running. This adds no RebirthRoot manager start/restart.
 - **Do not edit module files.**
   - Never rewrite `/data/adb/modules/*/service.sh` or `--system-server-max-retry`.
   - If `service.sh.rebirth-orig` exists from an older build, restore it and delete the backup.
@@ -31,7 +32,8 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 ## Status / canonical baseline
 
 - **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
-- **Current build: `v2.0.4` (versionCode 397) adds validated Infinix X6880 / kernel 5.10.246 support including 5.10 KazeSU/SUSFS LKM handoff; CM7 path is unchanged. v2.0.4 updates in-app multi-device wording (About + profile guard LKM labels).**
+- **Current build: `v2.0.5` (versionCode 398) fixes the KazeSU late-load manager-launch vs KazeZygisk rearm race (delays only KazeSU's own `am start` with a PATH wrapper until `fully_active:true` and no attach tracer), and sets KazeZygisk `anonymous_memory=1` + `custom_linker=1` before late-load for banking-app `/proc/self/maps` compatibility. CM7/X6880 LKM, exploit, SUSFS, and Vector assets are unchanged. Pending on-device validation.**
+- Previous build: `v2.0.4` (versionCode 397) added validated Infinix X6880 / kernel 5.10.246 support including 5.10 KazeSU/SUSFS LKM handoff and updated in-app multi-device wording.
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -139,6 +141,13 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - Do not replace the known-good 6.1 LKM assets for CM7.
    - All CRITICAL v1.4.29-fix1 CM7 stealth/handoff invariants remain unchanged.
 
+17. **KazeZygisk rearm vs KazeSU manager-launch race + anonymous-memory banking compatibility (v2.0.5)**
+   - `ksud late-load` calls `kazezygisk rearm` asynchronously and immediately runs `am force-stop`/`am start com.kazesu.manager`, which can fork the manager from zygote while the KazeZygisk ptrace attach is patching it; zygote aborts `FileDescriptorTable::Restat` (`Unable to get socket name`) and the framework soft-reboots.
+   - `buildLateLoadScript` now stages `/data/local/tmp/rebirthroot/amwait/am` (a PATH-only wrapper for the `ksud late-load` process). For `am start`, if KazeZygisk is enabled it waits 1 s, then up to ~5 s for `kazezygisk status` `fully_active:true` with no `kazezygisk-ptrace... trace` process, settles 0.2 s, then execs `/system/bin/am`. `force-stop` and non-KazeSU managers pass through immediately. Logs to `/data/local/tmp/rebirthroot/amwait.log`.
+   - Before late-load, RebirthRoot also sets `kazezygisk config set anonymous_memory 1` and `custom_linker 1` so Zygisk/Vector mappings stay anonymous in `/proc/self/maps` (banking anti-tamper compatibility; no app/module scope changes, Vector stays intact).
+   - No KazeSU/ksud/module files, LKMs, exploit binaries, or hardening scripts are modified. KazeSU still auto-opens; only its own launch is delayed.
+   - Version `v2.0.5` (versionCode 398); validation pending.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -171,8 +180,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=397 \
-REBIRTH_VERSION_NAME=2.0.4 \
+REBIRTH_VERSION_CODE=398 \
+REBIRTH_VERSION_NAME=2.0.5 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -184,7 +193,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 397 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 398 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -278,7 +287,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.4.apk` — current build v2.0.4 (versionCode 397; multi-device app wording update over v2.0.3).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.5.apk` — current test build v2.0.5 (versionCode 398; KazeSU manager-launch vs KazeZygisk rearm race fix + KazeZygisk anonymous_memory/custom_linker compatibility; pending on-device validation).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.4.apk` — previous build v2.0.4 (versionCode 397; multi-device app wording update over v2.0.3).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.3.apk` — previous build v2.0.3 (versionCode 396; adds X6880 5.10 KazeSU/SUSFS LKM handoff assets, exploit already validated).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.2.apk` — previous build v2.0.2 (versionCode 395; experimental Infinix X6880 5.10.246 143466 profile, no X6880 LKM handoff yet).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.1.apk` — last on-device-confirmed CM7 build v2.0.1 (versionCode 394; fix1 stealth/handoff + Diagnose + auto update card + clean Gradle build).

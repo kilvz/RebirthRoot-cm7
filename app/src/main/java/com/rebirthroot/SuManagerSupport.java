@@ -321,6 +321,51 @@ final class SuManagerSupport {
         StringBuilder s = new StringBuilder();
         appendLibksudLookup(s, "LIB", selectedPackage, ksudPath);
         s.append("rm -f /data/local/tmp/rebirthroot/late-load-done 2>/dev/null\n");
+        // Delay only KazeSU's own late-load `am start` until the asynchronous
+        // KazeZygisk rearm attach has detached from zygote/system_server. Otherwise
+        // the manager launch can fork from zygote mid-injection and abort with
+        // "Unable to get socket name" (framework soft reboot).
+        s.append("AMWAIT=/data/local/tmp/rebirthroot/amwait\n");
+        s.append("mkdir -p \"$AMWAIT\" 2>/dev/null\n");
+        s.append("rm -f /data/local/tmp/rebirthroot/amwait.log 2>/dev/null\n");
+        s.append("cat > \"$AMWAIT/am\" <<'AMWAIT_SCRIPT'\n");
+        s.append("#!/system/bin/sh\n");
+        s.append("LOG=/data/local/tmp/rebirthroot/amwait.log\n");
+        s.append("ARG1=\"$1\"\n");
+        s.append("echo \"amwait start arg1=${ARG1}\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("if [ \"$ARG1\" = \"start\" ]; then\n");
+        s.append("  KSUD=\n");
+        s.append("  [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n");
+        s.append("  [ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n");
+        s.append("  [ -z \"$KSUD\" ] && [ -x /data/local/tmp/rebirthroot/ksud ] && KSUD=/data/local/tmp/rebirthroot/ksud\n");
+        s.append("  ST=\n");
+        s.append("  [ -n \"$KSUD\" ] && ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("  case \"$ST\" in\n");
+        s.append("    *\"enabled\":true*)\n");
+        s.append("      i=0\n");
+        s.append("      while [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done\n");
+        s.append("      i=0\n");
+        s.append("      while [ $i -lt 20 ]; do\n");
+        s.append("        ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("        if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n");
+        s.append("          if ! ps -A -o NAME,ARGS 2>/dev/null | grep -qE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace '; then\n");
+        s.append("            break\n");
+        s.append("          fi\n");
+        s.append("        fi\n");
+        s.append("        sleep 0.1\n");
+        s.append("        i=$((i+1))\n");
+        s.append("      done\n");
+        s.append("      sleep 0.2\n");
+        s.append("      echo \"amwait settled i=$i\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("      ;;\n");
+        s.append("    *)\n");
+        s.append("      echo \"amwait skip: kazezygisk not enabled\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("      ;;\n");
+        s.append("  esac\n");
+        s.append("fi\n");
+        s.append("exec /system/bin/am \"$@\"\n");
+        s.append("AMWAIT_SCRIPT\n");
+        s.append("chmod 755 \"$AMWAIT/am\" 2>/dev/null\n");
         // Resolve a standalone executable. /data/adb/ksud is refreshed in
         // preload; libksud.so in /data/app is only a last-resort fallback.
         s.append("EXEC=\n");
@@ -335,6 +380,11 @@ final class SuManagerSupport {
         s.append("fi\n");
         s.append("if [ -z \"$EXEC\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("echo REBIRTH_SU_EXEC=$EXEC\n");
+        // Keep KazeZygisk module mappings anonymous and loaded through its custom
+        // linker so /proc/self/maps stays clean for banking-app anti-tamper.
+        // Harmless no-op on managers without these KazeZygisk options.
+        s.append("\"$EXEC\" kazezygisk config set anonymous_memory 1 >/dev/null 2>&1 || true\n");
+        s.append("\"$EXEC\" kazezygisk config set custom_linker 1 >/dev/null 2>&1 || true\n");
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
         s.append("PKG=").append(selectedPackage).append('\n');
@@ -343,15 +393,15 @@ final class SuManagerSupport {
             // Let the manager's late-load restart/open its own app, but do not
             // block on its UI process; the app polls the cache marker itself.
             s.append("ALLOW=\"--allow-shell\"\n");
-            s.append("\"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+            s.append("PATH=\"$AMWAIT:$PATH\" \"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
         } else {
             s.append("HELP=$(\"$EXEC\" late-load --help 2>&1)\n");
             s.append("ALLOW=\"\"\n");
             s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
             s.append("if echo \"$HELP\" | grep -q -- '--package-name'; then\n");
-            s.append("  \"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
+            s.append("  PATH=\"$AMWAIT:$PATH\" \"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" --package-name \"$PKG\" 2>&1 || RC=$?\n");
             s.append("else\n");
-            s.append("  \"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" 2>&1 || RC=$?\n");
+            s.append("  PATH=\"$AMWAIT:$PATH\" \"$EXEC\" late-load $ALLOW --kmi \"${AVER}-${KVER}\" 2>&1 || RC=$?\n");
             s.append("fi\n");
         }
         s.append("echo REBIRTH_SU_LATE_RC=$RC\n");
