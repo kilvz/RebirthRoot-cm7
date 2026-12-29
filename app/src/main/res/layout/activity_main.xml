@@ -815,7 +815,7 @@
                                             android:layout_width="match_parent"
                                             android:layout_height="wrap_content"
                                             android:checked="true"
-                                            android:text="SUSFS (patched KazeSU LKM)"
+                                            android:text="SUSFS (profile guard LKM)"
                                             android:textColor="@color/text_primary"
                                             android:textSize="12sp" />
 
@@ -899,7 +899,7 @@
                             android:id="@+id/hardeningStatus"
                             style="@style/CardBody"
                             android:layout_marginTop="8dp"
-                            android:text="Choose a hide method for /data/system/kazezygisk: SUSFS (bundled patched KazeSU LKM) or manual SELinux label. Both enable stealth and restore enforcing."
+                            android:text="Choose a hide method for /data/system/kazezygisk: SUSFS (bundled KazeSU guard LKM for this device profile) or manual SELinux label. Both enable stealth and restore enforcing."
                             android:textColor="@color/text_primary" />
 
                         <com.google.android.material.button.MaterialButton
@@ -909,7 +909,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
                             android:minHeight="46dp"
-                            android:text="Use SUSFS (patched KazeSU LKM)"
+                            android:text="Use SUSFS (profile guard LKM)"
                             android:textAllCaps="false"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp"
@@ -1217,7 +1217,7 @@
                             android:id="@+id/aboutExploitText"
                             style="@style/CardBody"
                             android:layout_marginTop="10dp"
-                            android:text="RebirthRoot-cm7 is a fork of RebirthRoot, tuned for the TECNO Camon 40 Pro 5G (TECNO-CM7, kernel 6.1.157). It ships two in-memory root engines: CVE-2026-143466 (IPV6_ADDRFORM, default, no wait) and CVE-2026-143204 (Use-After-Rebirth, 120 s boot-settle + CPU-load gate). The engine runs under Shizuku and can hand the live root session to KazeSU / KernelSU-compatible managers."
+                            android:text="RebirthRoot is a Shizuku-based in-memory Android root front end built around exact device/kernel profiles. It currently supports the TECNO Camon 40 Pro 5G (TECNO-CM7, kernel 6.1.157) and Infinix Hot 50 Pro+ X6880 (Infinix-X6880, kernel 5.10.246), and more device profiles will be added over time. It ships in-memory root engines: CVE-2026-143466 (IPV6_ADDRFORM, default, no wait) on both devices and CVE-2026-143204 (Use-After-Rebirth, 120 s boot-settle + CPU-load gate) on CM7. The engine runs under Shizuku and can hand the live root session to KazeSU / KernelSU-compatible managers."
                             android:textColor="@color/text_primary" />
 
                         <TextView

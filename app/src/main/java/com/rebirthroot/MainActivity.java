@@ -173,7 +173,7 @@ public class MainActivity extends AppCompatActivity {
     private final StringBuilder liveHandoffLog = new StringBuilder();
     private long lastLiveLogPostAt;
     private String hardeningMode = "susfs";
-    private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled patched LKM) or manual SELinux label later.";
+    private String hardeningStatusText = "Assign root: KazeSU stealth + selected hide method are applied automatically. You can switch between SUSFS (bundled profile guard LKM) or manual SELinux label later.";
 
     private static String buildGenericHardenScript(String ksudPath, boolean avcSpoof) {
         StringBuilder s = new StringBuilder();
@@ -2491,7 +2491,7 @@ public class MainActivity extends AppCompatActivity {
         final boolean doHardening = autoHardening;
         handoffInProgress = true;
         handoffProgressText = patchedLkm
-                ? "Staging helper and patched LKMs…" : "Staging helper and manager setup…";
+                ? "Staging helper and kernel module assets…" : "Staging helper and manager setup…";
         synchronized (liveHandoffLog) {
             liveHandoffLog.setLength(0);
         }
@@ -2519,7 +2519,7 @@ public class MainActivity extends AppCompatActivity {
                 stageAllAssetsToCache(kind);
                 tStage = SystemClock.elapsedRealtime();
                 appendHandoffLogLine(handoffStart, "handoff", "preload");
-                setHandoffProgressAt(patchedLkm ? "Loading patched kernelsu.ko…"
+                setHandoffProgressAt(patchedLkm ? "Loading kernelsu.ko…"
                         : "Preparing manager setup…", handoffStart);
                 result = runHandoffScriptStreaming(SuManagerSupport.buildPreloadKernelsuScript(
                         pkg, android.os.Process.myUid(), cacheDir, ksudPath,
@@ -2542,7 +2542,7 @@ public class MainActivity extends AppCompatActivity {
                 }
                 boolean preloadLoaded = false;
                 if (patchedLkm && !result.contains("REBIRTH_SU_NO_LIB")) {
-                    appendHandoffLogLine(handoffStart, "handoff", "loading patched kernelsu.ko");
+                    appendHandoffLogLine(handoffStart, "handoff", "loading kernelsu.ko");
                     String loadScript = SuManagerSupport.buildModuleLoadScript(patchedLkmAsset);
                     String loadOut = SuManagerSupport.runRootScriptStreaming(loadScript, 3_000,
                             line -> appendHandoffLogLine(handoffStart, "load", line));
@@ -2648,7 +2648,7 @@ public class MainActivity extends AppCompatActivity {
                     // Apply selected hide mode after late-load setup completed.
                     String hLabel = !kazeSu ? "generic hardening"
                             : ("manual".equals(hardeningMode)
-                            ? "manual SELinux hide" : "SUSFS (patched KazeSU LKM)");
+                            ? "manual SELinux hide" : "SUSFS (profile guard LKM)");
                     appendHandoffLogLine(handoffStart, "handoff", "hardening: " + hLabel);
                     setHandoffProgressAt("Applying " + hLabel + "…", handoffStart);
                     String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,

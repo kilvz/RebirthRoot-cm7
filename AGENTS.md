@@ -31,7 +31,7 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 ## Status / canonical baseline
 
 - **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
-- **Current build: `v2.0.3` (versionCode 396) adds validated Infinix X6880 / kernel 5.10.246 support including 5.10 KazeSU/SUSFS LKM handoff; CM7 path is unchanged.**
+- **Current build: `v2.0.4` (versionCode 397) adds validated Infinix X6880 / kernel 5.10.246 support including 5.10 KazeSU/SUSFS LKM handoff; CM7 path is unchanged. v2.0.4 updates in-app multi-device wording (About + profile guard LKM labels).**
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -171,8 +171,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=396 \
-REBIRTH_VERSION_NAME=2.0.3 \
+REBIRTH_VERSION_CODE=397 \
+REBIRTH_VERSION_NAME=2.0.4 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -184,7 +184,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 396 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 397 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -278,7 +278,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.3.apk` — current build v2.0.3 (versionCode 396; adds X6880 5.10 KazeSU/SUSFS LKM handoff assets, exploit already validated).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.4.apk` — current build v2.0.4 (versionCode 397; multi-device app wording update over v2.0.3).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.3.apk` — previous build v2.0.3 (versionCode 396; adds X6880 5.10 KazeSU/SUSFS LKM handoff assets, exploit already validated).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.2.apk` — previous build v2.0.2 (versionCode 395; experimental Infinix X6880 5.10.246 143466 profile, no X6880 LKM handoff yet).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.1.apk` — last on-device-confirmed CM7 build v2.0.1 (versionCode 394; fix1 stealth/handoff + Diagnose + auto update card + clean Gradle build).
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29-fix10.apk` — previous build (device diagnosis/GitHub support button).
