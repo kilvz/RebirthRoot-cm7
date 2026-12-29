@@ -125,6 +125,7 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - **Auto update card** checks GitHub latest release on launch (6 h throttle), with Download APK / Release page / Dismiss and a manual **Check for updates** button in About.
    - AGP upgraded 9.1.1 -> 9.5.3 and obsolete `android:extractNativeLibs` removed from manifest; `assembleRelease --warning-mode all` is clean of Gradle/manifest warnings.
    - Version is now `2.0.1` (versionCode 394).
+   - **GitHub Issues must stay enabled on `kilvz/RebirthRoot-cm7`** (`has_issues=true`); otherwise the Diagnose button's `/issues/new` URL returns GitHub 404. Enabled on 2026-12-29. The browser must be signed in to GitHub to submit the prefilled issue.
 
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
