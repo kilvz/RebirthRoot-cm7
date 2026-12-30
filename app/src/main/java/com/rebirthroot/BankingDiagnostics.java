@@ -138,7 +138,7 @@ final class BankingDiagnostics {
             }, 60_000);
         }
         sections.append(appTiming);
-        parseTiming(appTiming, "app", timingSummary, suspects);
+        parseTiming(appTiming, "app", timingSummary, suspects, false);
 
         // ---------- 2. App-context path visibility ----------
         sections.append("\n### 2. DETECTABLE ROOT PATHS — APP CONTEXT (stat/open/errno)\n");
@@ -250,40 +250,42 @@ final class BankingDiagnostics {
         String susfsSection = "";
         String labelsSection = "";
         String kernelVisSection = "";
+        String nonAllowedPaths = "";
         String vectorHealth = "";
         String rootTimingNonAllow = "";
         if (rootRunner != null) {
             try {
-                rootOut = rootRunner.run(buildRootScript(bin.getAbsolutePath(), cpu), 45_000);
+                rootOut = rootRunner.run(buildRootScript(bin.getAbsolutePath(), cpu), 55_000);
             } catch (Throwable t) {
                 rootOut = "ROOT_RUNNER_ERROR: " + t + "\n";
             }
             if (rootOut == null) rootOut = "";
             rootTiming = extractSection(rootOut, "## ROOT TIMING", "ROOTDIAG_TIMING_RC=", true);
-            rootTimingNonAllow = extractSection(rootOut, "## ROOT TIMING NONALLOWLISTED",
-                    "NONALLOWLISTED_TIMING_RC=", false);
+            rootTimingNonAllow = extractSection(rootOut, "## ROOT TIMING BANKLIKE",
+                    "BANKLIKE_TIMING_RC=", false);
             kazeConfig = extractSection(rootOut, "## KAZEZYGISK CONFIG", "## KAZEZYGISK STATUS", false);
             kazeStatus = extractSection(rootOut, "## KAZEZYGISK STATUS", "## SUSFS", false);
             susfsSection = extractSection(rootOut, "## SUSFS", "## FEATURES", false);
             features = extractSection(rootOut, "## FEATURES", "## LABELS", false);
             labelsSection = extractSection(rootOut, "## LABELS", "## AMWAIT LOG", false);
             stealth = firstLineAfter(rootOut, "stealth=");
-            kernelVisSection = extractSection(rootOut, "## KERNEL VISIBILITY", "## VECTOR HEALTH", false);
+            kernelVisSection = extractSection(rootOut, "## KERNEL VISIBILITY", "## NONALLOWLISTED PATHS", false);
+            nonAllowedPaths = extractSection(rootOut, "## NONALLOWLISTED PATHS", "## VECTOR HEALTH", false);
             vectorHealth = extractSection(rootOut, "## VECTOR HEALTH", "## BANK CRASH LOG", false);
             bankCrash = extractSection(rootOut, "## BANK CRASH LOG", "## KPROBES", false);
             amwait = extractSection(rootOut, "## AMWAIT LOG", "## MODULES", false);
         } else {
             rootOut = "ROOT_RUNNER_UNAVAILABLE\n";
         }
-        sections.append(truncate(rootOut, 100_000));
+        sections.append(truncate(rootOut, 120_000));
 
-        parseTiming(rootTiming, "root", timingSummary, suspects);
-        parseTiming(rootTimingNonAllow, "nonallowlisted", timingSummary, suspects);
+        parseTiming(rootTiming, "root", timingSummary, suspects, false);
+        parseTiming(rootTimingNonAllow, "bank-like unmarked", timingSummary, suspects, true);
         if (rootTiming.trim().isEmpty() || !rootTiming.contains("ROOTDIAG_TIMING")) {
             timingSummary.add("TIMING(root): UNAVAILABLE (root shell timing helper did not run)");
         }
         if (rootTimingNonAllow.trim().isEmpty() || !rootTimingNonAllow.contains("ROOTDIAG_TIMING")) {
-            timingSummary.add("TIMING(nonallowlisted): UNAVAILABLE (as-uid timing helper did not run)");
+            timingSummary.add("TIMING(bank-like unmarked): UNAVAILABLE (as-uid timing helper did not run)");
         }
         if (!kazeConfig.trim().isEmpty()) {
             String line = compact(kazeConfig);
@@ -313,13 +315,15 @@ final class BankingDiagnostics {
             sections.append("### parsed feature values\n").append(featureMap).append('\n');
         }
         parseKernelVisibility(kernelVisSection, kernelHits, suspects);
+        List<String> nonAllowedHits = new ArrayList<>();
+        parseNonAllowedPaths(nonAllowedPaths, nonAllowedHits, suspects);
         parseVectorHealth(vectorHealth, vectorHits, suspects);
         if (stealth != null && !stealth.isEmpty()) {
             sections.append("### parsed stealth\n").append(stealth).append('\n');
         }
         if (!amwait.trim().isEmpty()) {
             sections.append("### parsed amwait.log\n").append(truncate(amwait, 2000)).append('\n');
-            if (amwait.contains("amwait skip")) {
+            if (amwait.contains("amwait skip: kazezygisk not enabled")) {
                 suspects.add("AMWAIT: race guard skipped (amwait skip: kazezygisk not enabled)");
             }
         }
@@ -350,7 +354,7 @@ final class BankingDiagnostics {
         out.append("TIMING (Duck rule >7000 anomalies; 10000 samples):\n");
         if (timingSummary.isEmpty()) out.append("  (no timing result)\n");
         for (String t : timingSummary) out.append("  ").append(t).append('\n');
-        out.append("APP-VISIBLE ROOT PATHS: ");
+        out.append("APP-VISIBLE ROOT PATHS (RebirthRoot UID is KazeSU-allowlisted; informational): ");
         if (visiblePaths.isEmpty()) out.append("none\n");
         else {
             out.append(visiblePaths.size()).append(" visible\n");
@@ -381,6 +385,8 @@ final class BankingDiagnostics {
         if (stealth != null && !stealth.isEmpty()) out.append("KAZESU ").append(stealth).append('\n');
         out.append("KERNEL VISIBILITY (non-allowlisted uid 10999): ")
                 .append(kernelHits.isEmpty() ? "hidden" : TextJoin(kernelHits, "; ")).append('\n');
+        out.append("NONALLOWLISTED PATHS (uid 10999): ")
+                .append(nonAllowedHits.isEmpty() ? "hidden" : TextJoin(nonAllowedHits, "; ")).append('\n');
         out.append("VECTOR: ").append(vectorHits.isEmpty() ? "no health data" : TextJoin(vectorHits, " "))
                 .append('\n');
         out.append("AMWAIT: ").append(amwait.trim().isEmpty() ? "no log" : compact(amwait)).append('\n');
@@ -404,10 +410,13 @@ final class BankingDiagnostics {
     }
 
     private static void parseTiming(String output, String scope, List<String> summary,
-                                    List<String> suspects) {
+                                    List<String> suspects, boolean bankLike) {
         if (output == null || output.isEmpty()) {
             summary.add("TIMING(" + scope + "): unavailable");
             return;
+        }
+        if (bankLike && output.contains("ROOTDIAG_UNMARK") && !output.contains("rc=0")) {
+            suspects.add("TIMING(bank-like): KazeSU mark unset failed; measurement still includes hooks");
         }
         boolean found = false;
         for (String line : output.split("\\R")) {
@@ -428,9 +437,10 @@ final class BankingDiagnostics {
             } catch (Throwable ignored) {}
             String text = "TIMING(" + scope + ") label=" + label + " verdict=" + verdict
                     + " anomalies=" + anomalies + "/10000 threshold=" + threshold
-                    + " p50A=" + p50a + " p50B=" + p50b + " max=" + max;
+                    + " p50A=" + p50a + " p50B=" + p50b + " max=" + max
+                    + (bankLike ? "" : " [informational: marked/allowlisted context]");
             summary.add(text);
-            if ("SUSPECT".equalsIgnoreCase(verdict)) suspects.add(text);
+            if (bankLike && "SUSPECT".equalsIgnoreCase(verdict)) suspects.add(text);
         }
         if (!found) summary.add("TIMING(" + scope + "): unavailable/no timing output");
     }
@@ -448,7 +458,37 @@ final class BankingDiagnostics {
                 String open = token(line, "open");
                 String desc = path + " (mode=" + mode + " uid=" + uid + " gid=" + gid + " open=" + open + ")";
                 visible.add(desc);
-                suspects.add("APP CAN STAT: " + desc);
+                boolean openOk = "OK".equals(open);
+                boolean allowlistedSusfsPath = path.equals("/data/system/kazezygisk")
+                        || path.startsWith("/data/system/kazezygisk/");
+                boolean staging = path.equals("/data/local/tmp/rebirthroot")
+                        || path.startsWith("/data/local/tmp/rebirthroot/");
+                if (openOk && !allowlistedSusfsPath && !staging) {
+                    suspects.add("APP CAN OPEN: " + desc);
+                }
+            }
+        }
+    }
+
+    private static void parseNonAllowedPaths(String output, List<String> hits, List<String> suspects) {
+        if (output == null) return;
+        for (String line : output.split("\\R")) {
+            if (!line.startsWith("PATH ")) continue;
+            String path = quotedValue(line, "path=");
+            if (path == null) continue;
+            boolean statOk = line.contains(" stat=OK");
+            boolean openOk = line.contains(" open=OK");
+            if (path.equals("/data/system/kazezygisk")
+                    || path.startsWith("/data/system/kazezygisk/")) {
+                if (statOk) {
+                    String desc = path + " stat=OK" + (openOk ? " open=OK" : "");
+                    hits.add(desc);
+                    suspects.add("NONALLOWLISTED PATH: " + desc + " (SUSFS should hide from app uids)");
+                }
+            } else if (path.startsWith("/data/local/tmp/rebirthroot") && openOk) {
+                String desc = path + " open=OK";
+                hits.add(desc);
+                suspects.add("NONALLOWLISTED PATH: " + desc);
             }
         }
     }
@@ -546,7 +586,10 @@ final class BankingDiagnostics {
         s.append("echo '## KERNEL VISIBILITY'\n");
         s.append("echo \"hide_modules=$(cat /sys/module/susfs_guard_lkm/parameters/hide_modules 2>&1 | tr '\\n' '|')\"\n");
         s.append("\"$RD_BIN\" paths --as-uid 10999 /sys/module/susfs_guard_lkm /sys/module/kernelsu /sys/module/susfs 2>&1\n");
+        s.append("echo '## NONALLOWLISTED PATHS'\n");
+        s.append("\"$RD_BIN\" paths --as-uid 10999 /data/system/kazezygisk /data/system/kazezygisk/config.prop /data/system/kazezygisk/lib64/libkazezygisk.so /data/local/tmp/rebirthroot 2>&1\n");
         s.append("echo '## VECTOR HEALTH'\n");
+        s.append("echo \"vector_proc=$(ps -A -o NAME,ARGS 2>/dev/null | grep -c '[v]ectord')\"\n");
         s.append("if [ -x /data/adb/modules/zygisk_vector/cli ]; then /data/adb/modules/zygisk_vector/cli status 2>&1; else echo vector_cli=missing; fi\n");
         s.append("ls -lt /data/adb/lspd/log 2>&1 | head -6\n");
         s.append("VLOG=$(ls -t /data/adb/lspd/log/verbose_*.log 2>/dev/null | head -1)\n");
@@ -574,9 +617,10 @@ final class BankingDiagnostics {
         s.append("fi\n");
         s.append("echo \"$RD_OUT\"\n");
         s.append("echo \"ROOTDIAG_TIMING_RC=$RD_RC\"\n");
-        s.append("echo '## ROOT TIMING NONALLOWLISTED'\n");
-        s.append("\"$RD_BIN\" timing --samples 10000 --cpu ").append(cpu).append(" --as-uid 10999 2>&1\n");
-        s.append("echo \"NONALLOWLISTED_TIMING_RC=$?\"\n");
+        s.append("echo '## ROOT TIMING BANKLIKE'\n");
+        s.append("\"$RD_BIN\" timing --samples 10000 --cpu ").append(cpu)
+                .append(" --as-uid 10999 --unmark-ksud \"$KSUD\" 2>&1\n");
+        s.append("echo \"BANKLIKE_TIMING_RC=$?\"\n");
         return s.toString();
     }
 
@@ -657,28 +701,37 @@ final class BankingDiagnostics {
             info.add("health=unavailable");
             return;
         }
-        boolean cli = text.contains("Framework Version:");
+        boolean cliStatus = text.contains("Framework Version:");
+        boolean connectionRefused = text.contains("Connection refused");
+        int vectorProcs = 0;
+        try {
+            vectorProcs = Integer.parseInt(token(text, "vector_proc"));
+        } catch (Throwable ignored) {}
+        boolean running = cliStatus || vectorProcs > 0;
         boolean daemon = text.contains("Vector daemon started");
         boolean injected = text.contains("Injected Vector framework into system_server");
         boolean hookFailed = text.contains("HookContext::hook_plt failed");
         boolean zeroModules = text.contains("received 0 module(s) from daemon");
         boolean logMissing = text.contains("vector_log=missing");
-        info.add("cli=" + (cli ? "enabled" : "disabled/unknown"));
-        info.add("daemon=" + (daemon ? "yes" : "no"));
+        info.add("cli=" + (cliStatus ? "enabled" : (connectionRefused ? "connection_refused" : "disabled/unknown")));
+        info.add("proc=" + vectorProcs);
+        info.add("daemon=" + (running && daemon ? "yes" : "no"));
+        if (!running) {
+            info.add("hooks=not-checked(vector not running)");
+            return;
+        }
         info.add("system_server_injected=" + (injected ? "yes" : "no"));
         info.add("log=" + (logMissing ? "missing" : "present"));
         if (hookFailed) info.add("hook_plt_failed=yes");
         if (zeroModules) info.add("zero_modules=yes");
-        if (cli || daemon) {
-            if (hookFailed) {
-                suspects.add("VECTOR: zygote HookContext::hook_plt failed");
-            }
-            if (zeroModules) {
-                suspects.add("VECTOR: zygote received 0 module(s) from daemon");
-            }
-            if (!logMissing && !injected) {
-                suspects.add("VECTOR: enabled but no 'Injected Vector framework into system_server' marker in current log");
-            }
+        if (hookFailed) {
+            suspects.add("VECTOR: zygote HookContext::hook_plt failed");
+        }
+        if (zeroModules) {
+            suspects.add("VECTOR: zygote received 0 module(s) from daemon");
+        }
+        if (!logMissing && !injected) {
+            suspects.add("VECTOR: running but no 'Injected Vector framework into system_server' marker in current log");
         }
     }
 

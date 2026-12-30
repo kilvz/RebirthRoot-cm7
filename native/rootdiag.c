@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef __NR_faccessat
@@ -238,7 +239,23 @@ static int drop_to_uid(uid_t uid) {
     return 0;
 }
 
-static int run_timing(int requested_cpu, long as_uid, size_t n) {
+static int run_ksud_mark(const char *ksud, const char *op, pid_t pid) {
+    char pidbuf[32];
+    snprintf(pidbuf, sizeof(pidbuf), "%d", (int)pid);
+    pid_t child = fork();
+    if (child < 0) return -1;
+    if (child == 0) {
+        execl(ksud, ksud, "debug", "mark", op, pidbuf, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child) return -1;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+    return -1;
+}
+
+static int run_timing(int requested_cpu, long as_uid, size_t n,
+                      const char *unmark_ksud) {
     cpu_set_t saved, allowed;
     CPU_ZERO(&saved);
     CPU_ZERO(&allowed);
@@ -264,6 +281,16 @@ static int run_timing(int requested_cpu, long as_uid, size_t n) {
     }
     uint64_t freq = cntfrq();
     uid_t drop_uid = (uid_t)as_uid;
+    int unmark_rc = -2;
+    if (unmark_ksud && unmark_ksud[0]) {
+        if (geteuid() != 0) {
+            unmark_rc = -3;
+        } else {
+            unmark_rc = run_ksud_mark(unmark_ksud, "unset", getpid());
+        }
+        printf("ROOTDIAG_UNMARK ksud=%s pid=%d rc=%d\n",
+               unmark_ksud, (int)getpid(), unmark_rc);
+    }
     if (as_uid >= 0) {
         if (geteuid() != 0) {
             fprintf(stderr, "ROOTDIAG_ASUID requires root (euid=%d)\n", (int)geteuid());
@@ -272,9 +299,10 @@ static int run_timing(int requested_cpu, long as_uid, size_t n) {
         if (drop_to_uid(drop_uid) != 0) return 3;
     }
     printf("ROOTDIAG_TIMING requested_cpu=%d pinned_cpu=%d bound=%d "
-           "cntvct_freq_hz=%" PRIu64 " samples=%zu as_uid=%ld uid=%d euid=%d\n",
+           "cntvct_freq_hz=%" PRIu64 " samples=%zu as_uid=%ld uid=%d euid=%d "
+           "unmark_rc=%d\n",
            requested_cpu, cpu, bound ? 1 : 0, freq, n, as_uid,
-           (int)getuid(), (int)geteuid());
+           (int)getuid(), (int)geteuid(), unmark_rc);
     run_pair("duck_exact", CALL_DUCK_FACCESSAT_NEG1, CALL_DUCK_FCHOWNAT_NEG1,
              cpu, n, true);
     run_pair("valid_control", CALL_FACCESSAT_VALID, CALL_FCHOWNAT_VALID,
@@ -330,7 +358,7 @@ static void check_path(const char *path) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "usage: %s timing [--samples N] [--cpu N] [--as-uid N] | "
+            "usage: %s timing [--samples N] [--cpu N] [--as-uid N] [--unmark-ksud PATH] | "
             "paths [--as-uid N] <path>...\n",
             argv0);
 }
@@ -346,6 +374,7 @@ int main(int argc, char **argv) {
         size_t n = 10000;
         int cpu = -1;
         long as_uid = -1;
+        const char *unmark_ksud = NULL;
         for (int i = 2; i < argc; i++) {
             if (strcmp(argv[i], "--samples") == 0 && i + 1 < argc) {
                 n = (size_t)strtoul(argv[++i], NULL, 10);
@@ -353,6 +382,8 @@ int main(int argc, char **argv) {
                 cpu = atoi(argv[++i]);
             } else if (strcmp(argv[i], "--as-uid") == 0 && i + 1 < argc) {
                 as_uid = strtol(argv[++i], NULL, 10);
+            } else if (strcmp(argv[i], "--unmark-ksud") == 0 && i + 1 < argc) {
+                unmark_ksud = argv[++i];
             }
         }
         if (n < 100 || n > 200000) {
@@ -360,7 +391,7 @@ int main(int argc, char **argv) {
             return 2;
         }
         if (cpu < 0 || cpu > 64) cpu = -1;
-        return run_timing(cpu, as_uid, n);
+        return run_timing(cpu, as_uid, n, unmark_ksud);
     }
     if (strcmp(argv[1], "paths") == 0) {
         long as_uid = -1;
