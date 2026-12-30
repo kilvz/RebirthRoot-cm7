@@ -2212,6 +2212,22 @@ public class MainActivity extends AppCompatActivity {
         return viaSu != null && viaSu.contains("REBIRTH_MARKER_OK");
     }
 
+    /** Persistent handoff log (app-private files dir; readable by root for diagnosis). */
+    private static final String HANDOFF_LOG_NAME = "handoff.log";
+
+    private void writeHandoffLogFile(String text, boolean append) {
+        if (text == null) return;
+        try {
+            File f = new File(getFilesDir(), HANDOFF_LOG_NAME);
+            FileOutputStream fos = new FileOutputStream(f, append);
+            try {
+                fos.write(text.getBytes(StandardCharsets.UTF_8));
+            } finally {
+                fos.close();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void appendHandoffLogLine(long handoffStart, String tag, String line) {
         if (line == null) return;
         String t = line.trim();
@@ -2223,6 +2239,7 @@ public class MainActivity extends AppCompatActivity {
         long elapsed = Math.max(0, SystemClock.elapsedRealtime() - handoffStart);
         String entry = String.format(Locale.US, "[%5.2fs] %s%s\n",
                 elapsed / 1000.0, tag == null || tag.isEmpty() ? "" : tag + ": ", t);
+        writeHandoffLogFile(entry, true);
         synchronized (liveHandoffLog) {
             liveHandoffLog.append(entry);
             if (liveHandoffLog.length() > 4000) {
@@ -2473,6 +2490,8 @@ public class MainActivity extends AppCompatActivity {
             String out = executeRootScriptStreaming(
                     buildKazeZygiskEnsureScript(ksudPath), 45_000, null, true);
             String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
+            writeHandoffLogFile("[" + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                    .format(new java.util.Date()) + "] zygisk-ensure: " + clean + "\n", true);
             StringBuilder concise = new StringBuilder();
             for (String ln : clean.split("\\R")) {
                 String t = ln.trim();
@@ -2619,6 +2638,13 @@ public class MainActivity extends AppCompatActivity {
         synchronized (liveHandoffLog) {
             liveHandoffLog.setLength(0);
         }
+        writeHandoffLogFile("=== handoff start "
+                + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new java.util.Date())
+                + " app=" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
+                + " device=" + Build.DEVICE + " " + Build.MODEL
+                + " build=" + Build.DISPLAY
+                + " hide=" + hardeningMode + " autoHardening=" + autoHardening + " ===\n", false);
         lastLiveLogPostAt = 0;
         main.post(() -> {
             if (b != null) {
@@ -2775,10 +2801,22 @@ public class MainActivity extends AppCompatActivity {
                             ? "manual SELinux hide" : "SUSFS (profile guard LKM)");
                     appendHandoffLogLine(handoffStart, "handoff", "hardening: " + hLabel);
                     setHandoffProgressAt("Applying " + hLabel + "…", handoffStart);
+                    long hStart = SystemClock.elapsedRealtime();
                     String hardeningOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,
                             line -> appendHandoffLogLine(handoffStart, "harden", line));
+                    appendHandoffLogLine(handoffStart, "handoff",
+                            "hardening script done in "
+                                    + (SystemClock.elapsedRealtime() - hStart) + "ms");
+                    long vStart = SystemClock.elapsedRealtime();
+                    boolean susfsVerified = kazeSu && "susfs".equals(hardeningMode)
+                            && verifySusfsActive(ksudPath);
+                    if (kazeSu && "susfs".equals(hardeningMode)) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "SUSFS verify=" + susfsVerified + " in "
+                                        + (SystemClock.elapsedRealtime() - vStart) + "ms");
+                    }
                     if (kazeSu && "susfs".equals(hardeningMode)
-                            && !verifySusfsActive(ksudPath)) {
+                            && !susfsVerified) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "SUSFS verification failed — retrying once");
                         try { Thread.sleep(1_200); } catch (InterruptedException ignored) {}
@@ -2824,6 +2862,10 @@ public class MainActivity extends AppCompatActivity {
             final String out = result + "\n# handoff timing: stage=" + stageMs
                     + "ms preload=" + preloadMs + "ms late=" + lateMs
                     + "ms total=" + finalDuration + "ms";
+            writeHandoffLogFile("=== handoff end ===\n" + out
+                    + "\n--- su probe ---\n" + suResult
+                    + "\n--- hardening (" + hardeningMode + ") ---\n" + hardeningResult
+                    + "\n", true);
             final String su = suResult;
             final String hardeningOut = hardeningResult;
             final boolean nowLoaded = loaded;
