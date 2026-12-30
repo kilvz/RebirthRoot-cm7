@@ -253,6 +253,47 @@ public class MainActivity extends AppCompatActivity {
      * Shared SUSFS load + persistence tail used by both normal hardening and
      * Repair KazeZygisk. Expects $KSUD and $LKM to be set by the caller.
      */
+    /**
+     * Shell tail (expects $KSUD): wait until KazeZygisk is fully active and has
+     * injected the running zygote. `kazezygisk on`/late-load start the monitor
+     * asynchronously and it can lose the race against its own payload extraction
+     * ("dlopen ... libkazezygisk.so not found"), leaving zygote_injected=false; a
+     * rearm once the payload exists fixes that. Up to 8 s (the engine service
+     * transport caps a root script at 20 s, and the hardening script needs the
+     * rest of that budget).
+     */
+    private static final String KAZEZYGISK_WAIT_SCRIPT =
+            "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+            + "i=0\n"
+            + "while [ $i -lt 16 ]; do\n"
+            + "  if echo \"$ST\" | grep -q '\"fully_active\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":true'; then break; fi\n"
+            + "  if [ $((i % 6)) -eq 5 ] && echo \"$ST\" | grep -q '\"enabled\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":false'; then\n"
+            + "    \"$KSUD\" kazezygisk rearm >/dev/null 2>&1\n"
+            + "  fi\n"
+            + "  sleep 0.5\n"
+            + "  i=$((i+1))\n"
+            + "  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
+            + "done\n"
+            + "echo \"kazezygisk: $(echo \"$ST\" | tr -d '\\n ' | cut -c1-160)\"\n";
+
+    /**
+     * Shell tail (expects $KSUD): hide /data/system/kazezygisk with a FRESH
+     * sus_path entry (the folder is recreated on every KazeZygisk start, which
+     * makes older entries stale), lock it to 555/444 like the known-good setup,
+     * and remove the world-readable exploit marker that handoff leaves in
+     * /data/local/tmp.
+     */
+    private static final String KAZEZYGISK_HIDE_SCRIPT =
+            "\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n"
+            + "if [ -d /data/system/kazezygisk ]; then\n"
+            + "  chown system:system /data/system/kazezygisk 2>/dev/null\n"
+            + "  chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n"
+            + "  chmod 555 /data/system/kazezygisk\n"
+            + "  chmod 444 /data/system/kazezygisk/module.prop /data/system/kazezygisk/config.prop /data/system/kazezygisk/quarantine 2>/dev/null\n"
+            + "fi\n"
+            + "ls -ldZ /data/system/kazezygisk 2>&1\n"
+            + "rm -f /data/local/tmp/ROOTED_FLAG\n";
+
     private static void appendSusfsHardenCore(StringBuilder s, String guardModulePath,
                                               boolean ensureZygisk) {
         s.append("# Restore the proven v1.4.12 SUSFS setup order.\n");
@@ -271,10 +312,6 @@ public class MainActivity extends AppCompatActivity {
         s.append("  i=$((i+1))\n");
         s.append("done\n");
         s.append("\"$KSUD\" susfs status 2>&1\n");
-        // Keep the v1.4.29-equivalent single sus_path entry. Adding /data/adb,
-        // /data/local/tmp/rebirthroot or /data/local/tmp/ROOTED_FLAG here was
-        // followed by banking-app RASP crashes even with late-injection defaults.
-        s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
@@ -287,9 +324,14 @@ public class MainActivity extends AppCompatActivity {
             s.append("  echo kazezygisk_already_enabled\n");
             s.append("fi\n");
         }
+        s.append(KAZEZYGISK_WAIT_SCRIPT);
         s.append("\n");
-        s.append("# Restore KazeZygisk's own system_file label if it was relabelled manually.\n");
-        s.append("[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1\n");
+        // Keep the v1.4.29-equivalent single sus_path entry, and add it only AFTER
+        // KazeZygisk has finished bootstrapping: every `kazezygisk on`/rearm/start
+        // recreates /data/system/kazezygisk, which makes an earlier sus_path entry
+        // stale and leaves the folder visible to apps (banking RASP crash).
+        s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
+        s.append(KAZEZYGISK_HIDE_SCRIPT);
         s.append("\n");
         s.append("# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n");
         s.append("rm -rf /data/adb/modules/kazezygisk_hide\n");
@@ -300,7 +342,10 @@ public class MainActivity extends AppCompatActivity {
         s.append("id=kazezygisk_hide\nname=KazeZygisk SUSFS hide\nversion=v2\nversionCode=2\nauthor=RebirthRoot\ndescription=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\nPROP\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n");
         s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod ");
-        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\nSVC\n");
+        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n{\n");
+        s.append(KAZEZYGISK_WAIT_SCRIPT);
+        s.append(KAZEZYGISK_HIDE_SCRIPT);
+        s.append("} >> \"$LOG\" 2>&1\nSVC\n");
         s.append("chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n");
         s.append("chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n");
         s.append("\n");
@@ -2146,6 +2191,22 @@ public class MainActivity extends AppCompatActivity {
             boolean triedRoot = false;
             boolean triedSu = false;
             if (preferSu) {
+                // The engine service (shell uid) can run `su` through KazeSU su_compat
+                // and is the transport that still works right after late-load.
+                // /system/bin/su is not visible from the app process (error=2) and the
+                // legacy TCP root-shell socket can be stale after late-load, which used
+                // to burn the full timeout (50 s in SUSFS hardening) before falling back.
+                String viaEngine = engine.runSuCommandBlocking(script);
+                if (!rootScriptFailed(viaEngine)) {
+                    if (sink != null && viaEngine != null) {
+                        for (String ln : viaEngine.split("\\R")) {
+                            if (!ln.isEmpty()) {
+                                try { sink.accept(ln); } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                    return viaEngine;
+                }
                 out = runSuDirectStreaming(script, timeoutMs, sink);
                 triedSu = true;
             } else {
@@ -2466,14 +2527,15 @@ public class MainActivity extends AppCompatActivity {
     private String buildKazeZygiskEnsureScript(String ksudPath) {
         // Only turn KazeZygisk on when it is actually disabled. If it is already
         // enabled, late-load already ran bootstrap/rearm; calling `on` again
-        // would rearm and dump policy logs for no reason.
+        // would rearm and dump policy logs for no reason. Then wait for a real
+        // injection (rearm if the first one lost the payload race) and refresh
+        // the sus_path entry afterwards, because every (re)start recreates the
+        // /data/system/kazezygisk folder and invalidates the previous entry.
         return SuManagerSupport.ksudPrelude(ksudPath) +
                 "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_ENSURE_NO_KSUD; exit 0; fi\n" +
                 "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n" +
-                "if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n" +
-                "  echo KAZEZYGISK_ENSURE_ACTIVE\n" +
-                "elif echo \"$ST\" | grep -q '\"enabled\":true'; then\n" +
-                "  echo KAZEZYGISK_ENSURE_STARTING\n" +
+                "if echo \"$ST\" | grep -q '\"enabled\":true'; then\n" +
+                "  echo KAZEZYGISK_ENSURE_ALREADY_ENABLED\n" +
                 "else\n" +
                 "  if \"$KSUD\" kazezygisk on >/dev/null 2>&1; then\n" +
                 "    echo KAZEZYGISK_ENSURE_ENABLED\n" +
@@ -2481,7 +2543,49 @@ public class MainActivity extends AppCompatActivity {
                 "    echo KAZEZYGISK_ENSURE_ENABLE_FAILED\n" +
                 "  fi\n" +
                 "fi\n" +
+                KAZEZYGISK_WAIT_SCRIPT +
+                "if echo \"$ST\" | grep -q '\"zygote_injected\":true'; then\n" +
+                "  echo KAZEZYGISK_ENSURE_ACTIVE\n" +
+                "else\n" +
+                "  echo KAZEZYGISK_ENSURE_NOT_INJECTED\n" +
+                "fi\n" +
+                KAZEZYGISK_HIDE_SCRIPT +
                 "echo KAZEZYGISK_ENSURE_DONE\n";
+    }
+
+    /** Run the KazeZygisk ensure through the still-connected engine service. */
+    private String runKazeZygiskEnsureBlocking(String ksudPath) {
+        String out;
+        try {
+            out = engine.runSuCommandBlocking(buildKazeZygiskEnsureScript(ksudPath));
+        } catch (Throwable t) {
+            out = "SU_ERROR: " + t;
+        }
+        String clean = out == null ? "" : out.replace("__REBIRTH_SU_END__", "").trim();
+        writeHandoffLogFile("[" + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                .format(new java.util.Date()) + "] zygisk-ensure: " + clean + "\n", true);
+        StringBuilder concise = new StringBuilder();
+        for (String ln : clean.split("\\R")) {
+            String t = ln.trim();
+            if (t.startsWith("KAZEZYGISK_ENSURE") && !t.equals("KAZEZYGISK_ENSURE_DONE")) {
+                if (concise.length() > 0) concise.append(' ');
+                concise.append(t);
+            }
+        }
+        String text = concise.length() > 0 ? concise.toString() : clean;
+        if (text.length() > 300) text = text.substring(text.length() - 300);
+        final String status = text;
+        main.post(() -> {
+            if (b == null || status.isEmpty()) return;
+            hardeningStatusText = (hardeningStatusText == null ? "" : hardeningStatusText)
+                    + "\nKazeZygisk ensure: " + status;
+            if (hardeningStatusText.length() > 2000) {
+                hardeningStatusText = hardeningStatusText.substring(
+                        hardeningStatusText.length() - 2000);
+            }
+            renderHardeningCard();
+        });
+        return out;
     }
 
     private void scheduleKazeZygiskEnsure(String ksudPath) {
@@ -2880,8 +2984,13 @@ public class MainActivity extends AppCompatActivity {
             // Unloading the engine releases the pwn_stage binary so later
             // attempts do not report "previous attempt is still running".
             if (nowLoaded) {
+                // Ensure KazeZygisk really injected the zygote and that the
+                // /data/system/kazezygisk sus_path is fresh BEFORE the engine
+                // service is retired (the engine is the only root transport that
+                // still works at this point; /system/bin/su is not visible from
+                // the app and the legacy TCP root-shell socket is stale).
+                if (hardened && kazeSu) runKazeZygiskEnsureBlocking(ksudPath);
                 engine.retireEngine();
-                if (hardened && kazeSu) scheduleKazeZygiskEnsure(ksudPath);
             }
             final String finalLog;
             synchronized (liveHandoffLog) {
