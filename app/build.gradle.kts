@@ -10,8 +10,8 @@ android {
         applicationId = "com.rebirthroot"
         minSdk = 30
         targetSdk = 36
-        versionCode = 402
-        versionName = "2.0.9"
+        versionCode = 403
+        versionName = "2.0.10"
 
         // CI overrides these from the release tag or workflow inputs; local builds
         // keep the defaults above so the ZIP is signed with the debug key.
