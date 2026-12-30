@@ -344,6 +344,13 @@ final class SuManagerSupport {
         s.append("LOG=/data/local/tmp/rebirthroot/amwait.log\n");
         s.append("ARG1=\"$1\"\n");
         s.append("if [ \"$ARG1\" = \"start\" ]; then\n");
+        // Never auto-launch the KazeSU manager from ksud late-load: the launch is
+        // what races the KazeZygisk rearm and it also puts the manager back in the
+        // foreground on every handoff. Explicit "Repair KazeSU manager" still works.
+        s.append("  if echo \"$*\" | grep -q -- '").append(selectedPackage).append("'; then\n");
+        s.append("    echo \"amwait suppress manager launch args=$*\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("    exit 0\n");
+        s.append("  fi\n");
         s.append("  KSUD=\n");
         s.append("  [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n");
         s.append("  [ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n");
@@ -396,11 +403,10 @@ final class SuManagerSupport {
         s.append("fi\n");
         s.append("if [ -z \"$EXEC\" ]; then echo REBIRTH_SU_NO_LIB; echo REBIRTH_SU_END; exit 0; fi\n");
         s.append("echo REBIRTH_SU_EXEC=$EXEC\n");
-        // Keep KazeZygisk module mappings anonymous and loaded through its custom
-        // linker so /proc/self/maps stays clean for banking-app anti-tamper.
-        // Harmless no-op on managers without these KazeZygisk options.
-        s.append("\"$EXEC\" kazezygisk config set anonymous_memory 1 >/dev/null 2>&1 || true\n");
-        s.append("\"$EXEC\" kazezygisk config set custom_linker 1 >/dev/null 2>&1 || true\n");
+        // Keep the KazeZygisk defaults (anonymous_memory=0, custom_linker=0) that the
+        // known-good v1.4.29 handoff used. Forcing custom_linker/anonymous_memory
+        // changed how every Zygisk module loaded and was followed by bank RASP
+        // crashes (YQ.attachBaseContext NPE / BaseApp AIOOBE) with late injection.
         s.append("AVER=$(uname -r | grep -o 'android[0-9]*' | head -1)\n");
         s.append("KVER=$(uname -r | cut -d. -f1-2)\n");
         s.append("PKG=").append(selectedPackage).append('\n');
