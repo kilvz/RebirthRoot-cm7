@@ -340,20 +340,24 @@ public class MainActivity extends AppCompatActivity {
     private static final String ADB_OFF_SCRIPT =
             "settings put global adb_enabled 0\n" +
             "settings put global adb_wifi_enabled 0\n" +
+            "settings put global development_settings_enabled 0\n" +
             "setprop persist.sys.usb.config mtp\n" +
             "setprop sys.usb.config mtp\n" +
             "setprop ctl.stop adbd\n" +
             "echo adb_enabled=$(settings get global adb_enabled)\n" +
             "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
+            "echo development_settings_enabled=$(settings get global development_settings_enabled)\n" +
             "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
             "echo ADB_OFF_DONE\n";
 
     private static final String ADB_ON_SCRIPT =
+            "settings put global development_settings_enabled 1\n" +
             "settings put global adb_enabled 1\n" +
             "settings put global adb_wifi_enabled 1\n" +
             "setprop persist.sys.usb.config adb\n" +
             "setprop sys.usb.config adb\n" +
             "setprop ctl.start adbd\n" +
+            "echo development_settings_enabled=$(settings get global development_settings_enabled)\n" +
             "echo adb_enabled=$(settings get global adb_enabled)\n" +
             "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
             "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
@@ -2348,41 +2352,51 @@ public class MainActivity extends AppCompatActivity {
         s.append("if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_REPAIR_NO_KSUD; exit 0; fi\n");
         s.append("echo '## before'\n");
         s.append("\"$KSUD\" kazezygisk status 2>&1\n");
-        s.append("echo '## clear susfs/sus_path'\n");
-        s.append("\"$KSUD\" susfs autoload disable 2>&1 || true\n");
-        s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n");
-        s.append("\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1 || true\n");
-        s.append("if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
-        s.append("  \"$KSUD\" susfs unload 2>&1 || true\n");
+        s.append("ST0=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("ACTIVE=0\n");
+        s.append("if echo \"$ST0\" | grep -q '\"fully_active\":true' && echo \"$ST0\" | grep -q '\"zygote_injected\":true'; then\n");
+        s.append("  echo '## already active; keeping late injection (no on/rearm)'\n");
+        s.append("  ACTIVE=1\n");
         s.append("else\n");
-        s.append("  echo susfs_not_loaded\n");
-        s.append("fi\n");
-        s.append("echo '## allow zygote/system_server to dlopen kazezygisk libs'\n");
-        s.append("[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1 || true\n");
-        s.append("echo '## guard clear'\n");
-        s.append("\"$KSUD\" kazezygisk guard clear 2>&1\n");
-        s.append("echo '## quarantine clear'\n");
-        s.append("\"$KSUD\" kazezygisk quarantine clear 2>&1\n");
-        s.append("echo '## verify'\n");
-        s.append("\"$KSUD\" kazezygisk verify 2>&1\n");
-        s.append("echo '## enable'\n");
-        s.append("\"$KSUD\" kazezygisk on 2>&1\n");
-        s.append("echo '## rearm'\n");
-        s.append("\"$KSUD\" kazezygisk rearm 2>&1\n");
-        s.append("i=0\n");
-        s.append("while [ $i -lt 150 ]; do\n");
+        s.append("  echo '## clear susfs/sus_path'\n");
+        s.append("  \"$KSUD\" susfs autoload disable 2>&1 || true\n");
+        s.append("  \"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n");
+        s.append("  \"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1 || true\n");
+        s.append("  if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
+        s.append("    \"$KSUD\" susfs unload 2>&1 || true\n");
+        s.append("  else\n");
+        s.append("    echo susfs_not_loaded\n");
+        s.append("  fi\n");
+        s.append("  echo '## allow zygote/system_server to dlopen kazezygisk libs'\n");
+        s.append("  [ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1 || true\n");
+        s.append("  echo '## guard clear'\n");
+        s.append("  \"$KSUD\" kazezygisk guard clear 2>&1\n");
+        s.append("  echo '## quarantine clear'\n");
+        s.append("  \"$KSUD\" kazezygisk quarantine clear 2>&1\n");
+        s.append("  echo '## verify'\n");
+        s.append("  \"$KSUD\" kazezygisk verify 2>&1\n");
+        s.append("  echo '## enable (late attach only; no rearm)'\n");
+        s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
+        s.append("  i=0\n");
+        s.append("  while [ $i -lt 150 ]; do\n");
+        s.append("    ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("    TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n");
+        s.append("    if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n");
+        s.append("    sleep 0.2\n");
+        s.append("    i=$((i+1))\n");
+        s.append("  done\n");
         s.append("  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
-        s.append("  TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n");
-        s.append("  if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n");
-        s.append("  sleep 0.2\n");
-        s.append("  i=$((i+1))\n");
-        s.append("done\n");
-        s.append("ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
-        s.append("if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n");
-        s.append("  echo KAZEZYGISK_REPAIR_ACTIVE\n");
+        s.append("  if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n");
+        s.append("    echo KAZEZYGISK_REPAIR_ACTIVE\n");
+        s.append("    ACTIVE=1\n");
+        s.append("  else\n");
+        s.append("    echo KAZEZYGISK_REPAIR_INCOMPLETE\n");
+        s.append("  fi\n");
+        s.append("fi\n");
+        s.append("if [ \"$ACTIVE\" = \"1\" ]; then\n");
         if (restoreSusfs) {
             // Repair KazeZygisk must not leave the device in manual hide mode.
-            // Re-arm the profile's SUSFS guard LKM and sus_path after rearm.
+            // Re-arm the profile's SUSFS guard LKM and sus_path after repair.
             s.append("  LKM=").append(guardPath).append("\n");
             s.append("  if [ ! -s \"$LKM\" ] && [ -s /data/adb/modules/kazezygisk_hide/")
                     .append(guardAsset).append(" ]; then\n");
@@ -2406,8 +2420,6 @@ public class MainActivity extends AppCompatActivity {
         } else {
             s.append("  [ -d /data/system/kazezygisk ] && chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1 || true\n");
         }
-        s.append("else\n");
-        s.append("  echo KAZEZYGISK_REPAIR_INCOMPLETE\n");
         s.append("fi\n");
         s.append(SuManagerSupport.lockStagingDirCommand());
         s.append("echo KAZEZYGISK_REPAIR_DONE\n");
@@ -2692,18 +2704,18 @@ public class MainActivity extends AppCompatActivity {
                     if (kazeSu && lateStarted) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "late-load running in ksu domain");
-                        setHandoffProgressAt("Opening " + label + " manager…", handoffStart);
+                        setHandoffProgressAt("Finalizing " + label + " late-load…", handoffStart);
                         lateOut = "";
                     } else if (ksuLoadedAfterPreload && (kazeSu || bakaSu)) {
                         lateViaSu = true;
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start via su");
-                        setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
+                        setHandoffProgressAt("Starting " + label + " late-load…", handoffStart);
                         lateOut = executeRootScriptStreaming(lateScript, 45_000,
                                 line -> appendHandoffLogLine(handoffStart, "late", line), true);
                         result += lateOut;
                     } else {
                         appendHandoffLogLine(handoffStart, "handoff", "late-load start");
-                        setHandoffProgressAt("Starting " + label + " late-load & manager…", handoffStart);
+                        setHandoffProgressAt("Starting " + label + " late-load…", handoffStart);
                         lateOut = runHandoffScriptStreaming(lateScript, 45_000, "late", handoffStart);
                         result += lateOut;
                     }

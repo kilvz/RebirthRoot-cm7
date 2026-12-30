@@ -6,6 +6,17 @@ android {
     namespace = "com.rebirthroot"
     compileSdk = 36
 
+    val releaseKeystoreFile = System.getenv("REBIRTH_KEYSTORE_FILE")
+    val releaseKeystorePassword = System.getenv("REBIRTH_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("REBIRTH_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("REBIRTH_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseKeystoreFile.isNullOrBlank()
+            && !releaseKeystorePassword.isNullOrBlank()
+            && !releaseKeyAlias.isNullOrBlank()
+            && !releaseKeyPassword.isNullOrBlank()
+    val isCiBuild = System.getenv("GITHUB_ACTIONS") == "true"
+            || System.getenv("CI") == "true"
+
     defaultConfig {
         applicationId = "com.rebirthroot"
         minSdk = 30
@@ -14,9 +25,26 @@ android {
         versionName = "2.0.10"
 
         // CI overrides these from the release tag or workflow inputs; local builds
-        // keep the defaults above so the ZIP is signed with the debug key.
+        // keep the defaults above. Release builds in CI must use the release
+        // signing secrets (never the runner's ephemeral debug keystore).
         System.getenv("REBIRTH_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
         System.getenv("REBIRTH_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                val keystore = file(releaseKeystoreFile!!)
+                if (!keystore.isFile) {
+                    throw org.gradle.api.GradleException(
+                        "REBIRTH_KEYSTORE_FILE does not exist: ${keystore.absolutePath}")
+                }
+                storeFile = keystore
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -24,7 +52,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                isCiBuild -> throw org.gradle.api.GradleException(
+                    "CI release builds require REBIRTH_KEYSTORE_FILE, " +
+                        "REBIRTH_KEYSTORE_PASSWORD, REBIRTH_KEY_ALIAS and REBIRTH_KEY_PASSWORD")
+                else -> signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
         }
     }

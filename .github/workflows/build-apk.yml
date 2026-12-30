@@ -21,8 +21,12 @@ concurrency:
 
 jobs:
   build:
+    # Release signing material is only available to trusted builds from main.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      EXPECTED_SIGNER_SHA256: 9c3a319264d04ef507b754e2a4d8322acd6ed3c5945467a8c7aad5a1b5ac4cea
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -56,13 +60,42 @@ jobs:
           echo "sdk.dir=$SDK" >> local.properties
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
 
+      - name: Decode release signing keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.REBIRTH_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "Missing required repository secret REBIRTH_KEYSTORE_BASE64" >&2
+            exit 1
+          fi
+          SIGN_DIR="$RUNNER_TEMP/rebirth-signing"
+          rm -rf "$SIGN_DIR"
+          mkdir -p -m 700 "$SIGN_DIR"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$SIGN_DIR/signing.p12"
+          chmod 600 "$SIGN_DIR/signing.p12"
+          test -s "$SIGN_DIR/signing.p12"
+
       - name: Build release APK
         shell: bash
         env:
           REBIRTH_VERSION_NAME: ${{ inputs.version_name }}
           REBIRTH_VERSION_CODE: ${{ inputs.version_code }}
+          REBIRTH_KEYSTORE_FILE: ${{ runner.temp }}/rebirth-signing/signing.p12
+          REBIRTH_KEYSTORE_PASSWORD: ${{ secrets.REBIRTH_KEYSTORE_PASSWORD }}
+          REBIRTH_KEY_ALIAS: ${{ secrets.REBIRTH_KEY_ALIAS }}
+          REBIRTH_KEY_PASSWORD: ${{ secrets.REBIRTH_KEY_PASSWORD }}
+          CI: true
         run: |
           set -euo pipefail
+          for n in REBIRTH_KEYSTORE_FILE REBIRTH_KEYSTORE_PASSWORD REBIRTH_KEY_ALIAS REBIRTH_KEY_PASSWORD; do
+            if [ -z "${!n:-}" ]; then
+              echo "Missing required release signing configuration: $n" >&2
+              exit 1
+            fi
+          done
           # Empty inputs must be unset so gradle keeps its defaults.
           if [ -z "${REBIRTH_VERSION_NAME:-}" ]; then unset REBIRTH_VERSION_NAME; fi
           if [ -z "${REBIRTH_VERSION_CODE:-}" ]; then unset REBIRTH_VERSION_CODE; fi
@@ -70,16 +103,25 @@ jobs:
             echo "Invalid version_code: $REBIRTH_VERSION_CODE" >&2
             exit 1
           fi
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Collect APK
+      - name: Verify APK signature and collect artifact
         shell: bash
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
           test -f "$APK"
-          NAME=$(basename "$APK")
           SDK="${ANDROID_HOME:?}"
+          APKSIGNER="$SDK/build-tools/36.0.0/apksigner"
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERTS"
+          if ! echo "$CERTS" | grep -qiE "Signer #1 certificate SHA-256 digest: ${EXPECTED_SIGNER_SHA256}"; then
+            echo "APK signer mismatch: expected SHA-256 ${EXPECTED_SIGNER_SHA256}" >&2
+            exit 1
+          fi
+          VERBOSE=$("$APKSIGNER" verify --verbose "$APK")
+          echo "$VERBOSE" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+          NAME=$(basename "$APK")
           "$SDK/build-tools/36.0.0/aapt2" dump badging "$APK" > badging.txt
           VERSION_NAME=$(sed -n "s/^package: name='[^']*' versionCode='[^']*' versionName='\([^']*\)'.*/\1/p" badging.txt)
           VERSION_CODE=$(sed -n "s/^package: name='[^']*' versionCode='\([^']*\)'.*/\1/p" badging.txt)
@@ -87,13 +129,24 @@ jobs:
           mkdir -p dist
           cp "$APK" "dist/$OUT"
           sha256sum "dist/$OUT" | tee "dist/$OUT.sha256"
+          # The artifact directory must contain only the signed APK and checksum.
+          if find dist -type f ! -name "$OUT" ! -name "$OUT.sha256" | grep -q .; then
+            echo "Unexpected files in dist/" >&2
+            find dist -type f >&2
+            exit 1
+          fi
+          if find dist -type f | grep -qiE '\.(jks|keystore|p12|pfx|b64)$|signing'; then
+            echo "Signing material must never be in dist/" >&2
+            exit 1
+          fi
           {
-            echo "### RebirthRoot APK built"
+            echo "### RebirthRoot APK built and signed"
             echo ""
             echo "- versionName: ${VERSION_NAME:-unknown}"
             echo "- versionCode: ${VERSION_CODE:-unknown}"
             echo "- APK: \`$OUT\`"
             echo "- SHA-256: \`$(cut -d' ' -f1 "dist/$OUT.sha256")\`"
+            echo "- Signer SHA-256: \`${EXPECTED_SIGNER_SHA256}\`"
             echo "- Commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -104,3 +157,8 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Clean signing material
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/rebirth-signing"

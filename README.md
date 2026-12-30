@@ -6,7 +6,7 @@ with exact device/kernel profiles for the **TECNO Camon 40 Pro 5G** (`TECNO-CM7`
 [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v2.0.9** (versionCode 402) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v2.0.10** (versionCode 403) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - Release APK asset is prefixed `00-` (`00-RebirthRoot-cm7.apk`) so GitHub shows it first in the asset list.
 - KazeSU fork (CM7 LKM/stealth work): <https://github.com/kilvz/KazeSU/releases>
 - Official upstream KazeSU manager for X6880: <https://github.com/KazeSU/KazeSU/releases/tag/v1.0.2>
@@ -156,16 +156,15 @@ root-terminal commands fall back to this direct `su` transport.
 Handoff stages assets through the app cache and the live root shell instead of re-uploading
 them over Shizuku, resolves `libksud.so` directly from the manager package, and batches
 allowlist/feature setup. It lets KazeSU's `late-load` restart/open the manager app but waits
-only for the detached `libksud.so` worker, not for the manager UI process. **v2.0.5 race
-fix:** the late-load process gets a PATH wrapper (`/data/local/tmp/rebirthroot/amwait/am`)
-that delays only KazeSU's own `am start` until KazeZygisk reports `fully_active:true` and no
-`kazezygisk-ptrace ... trace` attach process remains (bounded wait, logged to
-`/data/local/tmp/rebirthroot/amwait.log`). This prevents the manager launch from forking
-zygote mid-injection and aborting with `Unable to get socket name` (soft reboot);
-`force-stop` passes straight through and no Vector/module scope is changed. Handoff also
-sets KazeZygisk `anonymous_memory=1` and `custom_linker=1` before late-load so Zygisk/Vector
-module mappings stay anonymous in `/proc/self/maps` for banking-app anti-tamper
-compatibility. Completed handoffs show their total duration on the Handoff card.
+only for the detached `libksud.so` worker, not for the manager UI process. **v2.0.10:** the
+late-load PATH wrapper (`/data/local/tmp/rebirthroot/amwait/am`) suppresses ksud's
+`am start com.kazesu.manager` call so the manager no longer auto-launches during handoff
+(avoiding the rearm race); `am force-stop` still passes through and the explicit **Repair
+KazeSU manager** button restarts the manager. KazeZygisk v1.4.29 defaults are restored for
+late injection — do not soft-reboot while KazeZygisk is enabled (spawn injection is detected
+by banking RASP). If KazeZygisk is not running after handoff, use `ksud kazezygisk on` (late
+attach) or the **Repair KazeZygisk** button; neither reboots. Completed handoffs show their
+total duration on the Handoff card.
 
 - **Diagnose banking compatibility** — read-only button in the Device info card.
   Runs Duck-style `CNTVCT_EL0` timing (`faccessat`/`fchownat`, 10k samples, rule
@@ -249,23 +248,28 @@ cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK (current version)
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_NAME=2.0.9 REBIRTH_VERSION_CODE=402 \
+REBIRTH_VERSION_NAME=2.0.10 REBIRTH_VERSION_CODE=403 \
 JAVA_HOME=/path/to/jdk-21 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
 ```
 
-`app/build.gradle.kts` defaults to the debug signing config; `REBIRTH_VERSION_NAME`
-and `REBIRTH_VERSION_CODE` override the version. Always use a writable TMPDIR on a
-large filesystem (not the small `/tmp` tmpfs) for Gradle/NDK builds.
+`app/build.gradle.kts` uses the debug signing config for local dev builds by default and
+requires release signing environment variables in CI (`REBIRTH_KEYSTORE_FILE`,
+`REBIRTH_KEYSTORE_PASSWORD`, `REBIRTH_KEY_ALIAS`, `REBIRTH_KEY_PASSWORD`; GitHub Actions
+reads `REBIRTH_KEYSTORE_BASE64` into a temp file and verifies the signer matches
+`9c3a319264d04ef507b754e2a4d8322acd6ed3c5945467a8c7aad5a1b5ac4cea`). Never commit or upload
+keystores/passwords; `.gitignore` excludes them. `REBIRTH_VERSION_NAME` and
+`REBIRTH_VERSION_CODE` override the version. Always use a writable TMPDIR on a large
+filesystem (not the small `/tmp` tmpfs) for Gradle/NDK builds.
 
 ## Releases
 
-Latest release: **v2.0.9** (versionCode 402). Only the latest release/tag is kept visible.
+Latest release: **v2.0.10** (versionCode 403). Only the latest release/tag is kept visible.
 The APK asset is named `00-RebirthRoot-cm7.apk` so GitHub's alphabetical asset list shows it
 first. Release assets currently include:
 
-- `00-RebirthRoot-cm7.apk` — RebirthRoot v2.0.9
+- `00-RebirthRoot-cm7.apk` — RebirthRoot v2.0.10
 - `android12-5.10_kernelsu.ko`, `android12-5.10_susfs_guard_lkm.ko` — X6880 5.10 KazeSU/SUSFS LKMs
 - `android14-6.1_kernelsu.ko`, `android14-6.1_kernelsu_bakasu.ko`,
   `android14-6.1_susfs_guard_lkm.ko` — CM7 6.1 LKMs (unchanged known-good hashes)

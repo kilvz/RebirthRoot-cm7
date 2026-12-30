@@ -19,3 +19,13 @@ app/.cxx/
 # Build outputs - ship these as GitHub Release assets, not in git
 *.apk
 *.aab
+
+# Signing material must never be committed or uploaded
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.b64
+keystore.properties
+signing.properties
+release-signing*
