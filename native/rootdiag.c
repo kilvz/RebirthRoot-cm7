@@ -286,7 +286,7 @@ static int run_timing(int requested_cpu, long as_uid, size_t n,
         if (geteuid() != 0) {
             unmark_rc = -3;
         } else {
-            unmark_rc = run_ksud_mark(unmark_ksud, "unset", getpid());
+            unmark_rc = run_ksud_mark(unmark_ksud, "unmark", getpid());
         }
         printf("ROOTDIAG_UNMARK ksud=%s pid=%d rc=%d\n",
                unmark_ksud, (int)getpid(), unmark_rc);
@@ -359,8 +359,48 @@ static void check_path(const char *path) {
 static void usage(const char *argv0) {
     fprintf(stderr,
             "usage: %s timing [--samples N] [--cpu N] [--as-uid N] [--unmark-ksud PATH] | "
-            "paths [--as-uid N] <path>...\n",
+            "paths [--as-uid N] <path>... | mountinfo [--as-uid N]\n",
             argv0);
+}
+
+static void check_mountinfo(void) {
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    if (!f) {
+        printf("ROOTDIAG_MOUNTS uid=%d error=%d msg=\"%s\"\n",
+               (int)getuid(), errno, strerror(errno));
+        return;
+    }
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t len;
+    int count = 0;
+    int total = 0;
+    while ((len = getline(&line, &cap, f)) > 0) {
+        total++;
+        char lower[4096];
+        size_t n = (size_t)len < sizeof(lower) - 1 ? (size_t)len : sizeof(lower) - 1;
+        for (size_t i = 0; i < n; i++) {
+            char c = line[i];
+            lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+        }
+        lower[n] = '\0';
+        if (strstr(lower, "kazezygisk") || strstr(lower, "zygisk_vector") ||
+            strstr(lower, "lspd") || strstr(lower, "magisk") ||
+            strstr(lower, "kernelsu") || strstr(lower, "susfs") ||
+            strstr(lower, "rebirthroot") || strstr(lower, "/adb/modules") ||
+            strstr(lower, "big_brother")) {
+            if (count < 100) {
+                char *nl = strchr(line, '\n');
+                if (nl) *nl = '\0';
+                printf("MOUNT line=%s\n", line);
+                count++;
+            }
+        }
+    }
+    free(line);
+    fclose(f);
+    printf("ROOTDIAG_MOUNTS uid=%d total=%d suspicious=%d\n",
+           (int)getuid(), total, count);
 }
 
 int main(int argc, char **argv) {
@@ -415,6 +455,26 @@ int main(int argc, char **argv) {
                    as_uid, (int)getuid(), (int)geteuid());
         }
         for (int i = first; i < argc; i++) check_path(argv[i]);
+        return 0;
+    }
+    if (strcmp(argv[1], "mountinfo") == 0) {
+        long as_uid = -1;
+        for (int i = 2; i < argc; i++) {
+            if (strcmp(argv[i], "--as-uid") == 0 && i + 1 < argc) {
+                as_uid = strtol(argv[++i], NULL, 10);
+            }
+        }
+        if (as_uid >= 0) {
+            if (geteuid() != 0) {
+                fprintf(stderr, "ROOTDIAG_ASUID requires root (euid=%d)\n",
+                        (int)geteuid());
+                return 3;
+            }
+            if (drop_to_uid((uid_t)as_uid) != 0) return 3;
+        }
+        printf("ROOTDIAG_MOUNTINFO as_uid=%ld uid=%d euid=%d\n",
+               as_uid, (int)getuid(), (int)geteuid());
+        check_mountinfo();
         return 0;
     }
     usage(argv[0]);

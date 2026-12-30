@@ -369,7 +369,7 @@ final class SuManagerSupport {
         s.append("        sleep 0.1\n");
         s.append("        i=$((i+1))\n");
         s.append("      done\n");
-        s.append("      sleep 0.2\n");
+        s.append("      sleep 2\n");
         s.append("      echo \"amwait settled i=$i mark=$MARK tracer=$TR status=$ST\" >> \"$LOG\" 2>/dev/null\n");
         s.append("    else\n");
         s.append("      echo \"amwait skip: kazezygisk disabled mark=$MARK status=$ST\" >> \"$LOG\" 2>/dev/null\n");

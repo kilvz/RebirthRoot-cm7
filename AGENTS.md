@@ -32,11 +32,15 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 ## Status / canonical baseline
 
 - **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
-- **Current build: `v2.0.8` (versionCode 401) makes banking diagnosis bank-representative and hardens `amwait`:**
-  - **Bank-like timing**: `librootdiag.so` gains `--unmark-ksud PATH` (runs `ksud debug mark unset <pid>` on the helper before dropping to uid `10999`), so timing runs without KazeSU's syscall-tracepoint hook. App/root timing stays informational only (RebirthRoot UID is KazeSU-allowlisted and root is marked). Only `TIMING(bank-like unmarked)` is used for SUSPECT; it also reports if mark-unset failed.
-  - **Non-allowlisted path probe**: root script runs `librootdiag paths --as-uid 10999` against `/data/system/kazezygisk*` and `/data/local/tmp/rebirthroot`; app-context path visibility is now explicitly labeled informational because RebirthRoot's UID is allowlisted by `rebirth_su prepare`. Only non-allowlisted visibility is flagged.
-  - **Vector health** only flags current failures when Vector is actually running (`vector_proc` > 0 or CLI `Framework Version`); stale logs from a disabled Vector no longer produce false `hook_plt_failed`/`zero_modules` suspects.
-  - **`amwait`** now always performs the 1 s settle and, if marker/status/tracer/zygote-injected state suggests a rearm, polls up to ~3 s for `fully_active:true` with no attach tracer; logs `settled` or `skip: kazezygisk disabled`/`no ksud`.
+- **Current build: `v2.0.9` (versionCode 402) fixes bank-like unmark command, adds ADB/mount/package/KazeZygisk/Vector diagnostics, and lengthens amwait settle:**
+  - `rootdiag --unmark-ksud` now calls the real `ksud debug mark unmark <pid>` subcommand (v2.0.8 used `unset`, which ksud rejected) and reports rc correctly.
+  - **Non-allowlisted mountinfo probe**: `rootdiag mountinfo --as-uid 10999` reads `/proc/self/mountinfo` after dropping uid; root script flags module mounts such as `/adb/modules/zygisk_vector/bin/dex2oat64` if visible to app UIDs. App-context mount matches are informational only (RebirthRoot is allowlisted).
+  - **ADB/developer settings**: root script records `adb_enabled` and `development_settings_enabled`; either `1` adds a suspect.
+  - **Packages**: `com.rebirthroot` is now flagged alongside `com.kazesu.manager` and `org.matrix.vector.manager`.
+  - **KazeZygisk status**: enabled-but-`fully_active:false` or `zygote_injected:false` is flagged; status is included in the summary.
+  - **Vector health**: detects `dlopen error`/`not found`, `No Vector module reached system_server`, `Vector daemon started: afterSystemServer=false`, `modloader_count=0`, plus existing `hook_plt failed`/`received 0 module(s)`/missing system_server injection.
+  - **amwait** now sleeps an additional 2 s after `fully_active:true` + no attach tracer before exec'ing `/system/bin/am` (v2.0.8 only slept 0.2 s; the 20:58 run shows rearm attach still active at 1 s and zygote/system_server restarted, breaking KazeZygisk/Vector).
+- Previous build: `v2.0.8` (versionCode 401) added `--unmark-ksud` bank-like timing, non-allowlisted path probe, current Vector process check, and amwait polling.
 - Previous build: `v2.0.7` (versionCode 400) fixed Repair KazeZygisk to restore SUSFS, added `amwait` marker check, enforced `/data/local/tmp/rebirthroot` `2000:2000 0700`, made `librootdiag.so` Duck-exact with `--as-uid` timing, and fixed feature/`getprop`/maps/root-timing parsing plus SUSFS/label/kernel/Vector diagnostics.
 - Previous build: `v2.0.6` (versionCode 399) added the read-only "Diagnose banking compatibility" button: app-context Duck timing (native `librootdiag.so`), app-visible root path/stat/open errno scan, maps/mounts/props/packages, SELinux/KazeSU features, KazeZygisk config/status, amwait log, and bank crash log; report copied to clipboard and saved as `RebirthRoot-banking-diag.txt`.
 - Previous build: `v2.0.5` (versionCode 398) fixed the KazeSU late-load manager-launch vs KazeZygisk rearm race (delays only KazeSU's own `am start` with a PATH wrapper until `fully_active:true` and no attach tracer), and sets KazeZygisk `anonymous_memory=1` + `custom_linker=1` before late-load for banking-app `/proc/self/maps` compatibility. CM7/X6880 LKM, exploit, SUSFS, and Vector assets are unchanged.
@@ -175,6 +179,14 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - `amwait` performs the initial 1 s delay and polls up to ~3 s whenever marker/status/tracer/`zygote_injected` indicates a rearm may be in progress, then logs `amwait settled` or `amwait skip: kazezygisk disabled`/`no ksud`.
    - Note: `scheduleKazeZygiskEnsure` turns KazeZygisk back on 2 s after handoff when not active (existing baseline behavior), so a manual `ksud kazezygisk off` before Assign root does not survive handoff.
 
+21. **v2.0.9 diagnostics + amwait settle fix**
+   - Fixed `--unmark-ksud` to use `debug mark unmark` (the v2.0.8 `unset` typo made ksud exit with usage error; timing PASS was still observed because dropping uid cleared the tracepoint mark when only KazeSU's tracepoint was registered).
+   - Added `rootdiag mountinfo --as-uid 10999`; root script reports non-allowlisted module mount visibility (`NONALLOWLISTED MOUNTS`). App-context mount lines are informational only.
+   - Added root `settings get global adb_enabled` / `development_settings_enabled` and suspect flags; included `com.rebirthroot` in package suspects.
+   - Added KazeZygisk enabled-but-not-fully-active / zygote-not-injected suspects and summary status.
+   - Vector health now flags `dlopen error`, `No Vector module reached system_server`, `afterSystemServer=false`, and `modloader_count=0` in addition to hook/zero-module/injection failures.
+   - `amwait` adds a 2 s post-active settle (plus 1 s initial delay) to cover KazeZygisk monitor rearm attach, which the 20:58 v2.0.8 log showed was still running at the 1 s check; zygote/system_server restarted and subsequent `dlopen libkazezygisk.so not found` left Vector broken.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -207,8 +219,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=401 \
-REBIRTH_VERSION_NAME=2.0.8 \
+REBIRTH_VERSION_CODE=402 \
+REBIRTH_VERSION_NAME=2.0.9 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -220,7 +232,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 401 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 402 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -314,7 +326,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.8.apk` — current test build v2.0.8 (versionCode 401; bank-representative unmarked timing + non-allowlisted path probe + Vector current-state check + amwait wait hardening; pending on-device validation).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.9.apk` — current test build v2.0.9 (versionCode 402; unmark command fix, ADB/mount/package/KazeZygisk/Vector diagnostics, amwait 2 s post-active settle; pending on-device validation).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.8.apk` — previous test build v2.0.8 (versionCode 401; bank-representative unmarked timing + non-allowlisted path probe + Vector current-state check + amwait wait hardening).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.7.apk` — previous test build v2.0.7 (versionCode 400; Repair KazeZygisk restores SUSFS, amwait marker wait, staging dir 0700 enforcement, Duck-exact + as-uid timing helper, diagnostics/Vector health fixes).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.6.apk` — previous test build v2.0.6 (versionCode 399; adds read-only banking compatibility diagnosis button + native timing/path helper).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.5.apk` — previous test build v2.0.5 (versionCode 398; KazeSU manager-launch vs KazeZygisk rearm race fix + KazeZygisk anonymous_memory/custom_linker compatibility).

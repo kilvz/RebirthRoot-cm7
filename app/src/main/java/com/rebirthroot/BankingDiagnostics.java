@@ -118,6 +118,7 @@ final class BankingDiagnostics {
         final List<String> visiblePaths = new ArrayList<>();
         final List<String> mapHits = new ArrayList<>();
         final List<String> mountHits = new ArrayList<>();
+        final List<String> nonAllowedMountHits = new ArrayList<>();
         final List<String> packageHits = new ArrayList<>();
         final List<String> kernelHits = new ArrayList<>();
         final List<String> vectorHits = new ArrayList<>();
@@ -200,9 +201,9 @@ final class BankingDiagnostics {
             mountHits.add(line);
         }
         if (!filteredMounts.isEmpty()) {
-            suspects.add("MOUNTS: " + filteredMounts.size()
-                    + " suspicious mount line(s) visible (first: "
-                    + shorten(filteredMounts.get(0), 160) + ")");
+            // RebirthRoot's UID is allowlisted, so mount_hide may still show
+            // module mounts here. Only the non-allowlisted probe flags suspects.
+            sections.append("### mountinfo note: visible to allowlisted RebirthRoot UID; see NONALLOWLISTED MOUNTS\n");
         }
 
         String allProps = runProcess(new String[]{"/system/bin/getprop"}, 4_000);
@@ -231,6 +232,7 @@ final class BankingDiagnostics {
                     .append(visible ? "visible" : "hidden").append('\n');
             if (visible && ("com.kazesu.manager".equals(pkg)
                     || "org.matrix.vector.manager".equals(pkg)
+                    || "com.rebirthroot".equals(pkg)
                     || "org.lsposed.manager".equals(pkg))) {
                 packageHits.add(pkg);
                 suspects.add("PACKAGE: app can see installed package " + pkg);
@@ -251,8 +253,11 @@ final class BankingDiagnostics {
         String labelsSection = "";
         String kernelVisSection = "";
         String nonAllowedPaths = "";
+        String nonAllowedMounts = "";
         String vectorHealth = "";
         String rootTimingNonAllow = "";
+        String adbEnabledRoot = "";
+        String devSettingsRoot = "";
         if (rootRunner != null) {
             try {
                 rootOut = rootRunner.run(buildRootScript(bin.getAbsolutePath(), cpu), 55_000);
@@ -269,8 +274,11 @@ final class BankingDiagnostics {
             features = extractSection(rootOut, "## FEATURES", "## LABELS", false);
             labelsSection = extractSection(rootOut, "## LABELS", "## AMWAIT LOG", false);
             stealth = firstLineAfter(rootOut, "stealth=");
+            adbEnabledRoot = valueAfter(rootOut, "adb_enabled=");
+            devSettingsRoot = valueAfter(rootOut, "development_settings_enabled=");
             kernelVisSection = extractSection(rootOut, "## KERNEL VISIBILITY", "## NONALLOWLISTED PATHS", false);
-            nonAllowedPaths = extractSection(rootOut, "## NONALLOWLISTED PATHS", "## VECTOR HEALTH", false);
+            nonAllowedPaths = extractSection(rootOut, "## NONALLOWLISTED PATHS", "## NONALLOWLISTED MOUNTS", false);
+            nonAllowedMounts = extractSection(rootOut, "## NONALLOWLISTED MOUNTS", "## VECTOR HEALTH", false);
             vectorHealth = extractSection(rootOut, "## VECTOR HEALTH", "## BANK CRASH LOG", false);
             bankCrash = extractSection(rootOut, "## BANK CRASH LOG", "## KPROBES", false);
             amwait = extractSection(rootOut, "## AMWAIT LOG", "## MODULES", false);
@@ -291,6 +299,17 @@ final class BankingDiagnostics {
             String line = compact(kazeConfig);
             summaryAddKazeConfig(suspects, line);
             sections.append("\n### parsed KazeZygisk config\n").append(line).append('\n');
+        }
+        String kzCompact = compact(kazeStatus);
+        if (!kzCompact.isEmpty()) {
+            if (kzCompact.contains("\"enabled\":true")) {
+                if (!kzCompact.contains("\"fully_active\":true")) {
+                    suspects.add("KAZEZYGISK: enabled but fully_active=false (rearm/injection not complete)");
+                }
+                if (!kzCompact.contains("\"zygote_injected\":true")) {
+                    suspects.add("KAZEZYGISK: enabled but zygote_injected=false (new app processes are not injected)");
+                }
+            }
         }
         String susfsLine = firstNonEmptyLine(susfsSection);
         boolean susfsActive = susfsLine.toLowerCase(Locale.ROOT).contains("true");
@@ -317,7 +336,14 @@ final class BankingDiagnostics {
         parseKernelVisibility(kernelVisSection, kernelHits, suspects);
         List<String> nonAllowedHits = new ArrayList<>();
         parseNonAllowedPaths(nonAllowedPaths, nonAllowedHits, suspects);
+        parseNonAllowedMounts(nonAllowedMounts, nonAllowedMountHits, suspects);
         parseVectorHealth(vectorHealth, vectorHits, suspects);
+        if ("1".equals(adbEnabledRoot)) {
+            suspects.add("ADB: settings global adb_enabled=1 (USB debugging enabled)");
+        }
+        if ("1".equals(devSettingsRoot)) {
+            suspects.add("ADB: settings global development_settings_enabled=1 (Developer options enabled)");
+        }
         if (stealth != null && !stealth.isEmpty()) {
             sections.append("### parsed stealth\n").append(stealth).append('\n');
         }
@@ -361,7 +387,14 @@ final class BankingDiagnostics {
             for (String p : visiblePaths) out.append("  - ").append(p).append('\n');
         }
         out.append("MAPS: ").append(mapHits.isEmpty() ? "clean" : mapHits.size() + " suspicious line(s)").append('\n');
-        out.append("MOUNTS: ").append(mountHits.isEmpty() ? "clean" : mountHits.size() + " suspicious line(s)").append('\n');
+        out.append("MOUNTS (allowlisted app, informational): ")
+                .append(mountHits.isEmpty() ? "clean" : mountHits.size() + " line(s)").append('\n');
+        out.append("NONALLOWLISTED MOUNTS (uid 10999): ")
+                .append(nonAllowedMountHits.isEmpty() ? "hidden/clean"
+                        : TextJoin(nonAllowedMountHits, "; ")).append('\n');
+        out.append("ADB: adb_enabled=").append(adbEnabledRoot.isEmpty() ? "?" : adbEnabledRoot)
+                .append(" development_settings_enabled=")
+                .append(devSettingsRoot.isEmpty() ? "?" : devSettingsRoot).append('\n');
         out.append("PACKAGES: ").append(packageHits.isEmpty() ? "no suspicious manager package visible"
                 : TextJoin(packageHits, ", ")).append('\n');
         out.append("SELINUX: app_context=").append(selfContext)
@@ -376,6 +409,9 @@ final class BankingDiagnostics {
         }
         if (!kazeConfig.trim().isEmpty()) {
             out.append("KAZEZYGISK CONFIG: ").append(compact(kazeConfig)).append('\n');
+        }
+        if (!kazeStatus.trim().isEmpty()) {
+            out.append("KAZEZYGISK STATUS: ").append(compact(kazeStatus)).append('\n');
         }
         if (!featureMap.isEmpty()) {
             out.append("KSU FEATURES: ").append(featureMap).append('\n');
@@ -559,6 +595,8 @@ final class BankingDiagnostics {
         s.append("id 2>&1\n");
         s.append("echo \"selinux=$(getenforce 2>&1)\"\n");
         s.append("echo \"context=$(cat /proc/self/attr/current 2>&1)\"\n");
+        s.append("echo \"adb_enabled=$(settings get global adb_enabled 2>&1)\"\n");
+        s.append("echo \"development_settings_enabled=$(settings get global development_settings_enabled 2>&1)\"\n");
         s.append("KSUD=/data/adb/ksud\n");
         s.append("[ -x \"$KSUD\" ] || KSUD=/data/adb/ksu/bin/ksud\n");
         s.append("[ -x \"$KSUD\" ] || KSUD=/data/local/tmp/rebirthroot/ksud\n");
@@ -588,6 +626,8 @@ final class BankingDiagnostics {
         s.append("\"$RD_BIN\" paths --as-uid 10999 /sys/module/susfs_guard_lkm /sys/module/kernelsu /sys/module/susfs 2>&1\n");
         s.append("echo '## NONALLOWLISTED PATHS'\n");
         s.append("\"$RD_BIN\" paths --as-uid 10999 /data/system/kazezygisk /data/system/kazezygisk/config.prop /data/system/kazezygisk/lib64/libkazezygisk.so /data/local/tmp/rebirthroot 2>&1\n");
+        s.append("echo '## NONALLOWLISTED MOUNTS'\n");
+        s.append("\"$RD_BIN\" mountinfo --as-uid 10999 2>&1\n");
         s.append("echo '## VECTOR HEALTH'\n");
         s.append("echo \"vector_proc=$(ps -A -o NAME,ARGS 2>/dev/null | grep -c '[v]ectord')\"\n");
         s.append("if [ -x /data/adb/modules/zygisk_vector/cli ]; then /data/adb/modules/zygisk_vector/cli status 2>&1; else echo vector_cli=missing; fi\n");
@@ -650,6 +690,15 @@ final class BankingDiagnostics {
         return "";
     }
 
+    private static String valueAfter(String text, String prefix) {
+        if (text == null) return "";
+        for (String line : text.split("\\R")) {
+            String t = line.trim();
+            if (t.startsWith(prefix)) return t.substring(prefix.length()).trim();
+        }
+        return "";
+    }
+
     private static String extractKazezygiskLabel(String labels) {
         if (labels == null) return "";
         for (String line : labels.split("\\R")) {
@@ -696,6 +745,17 @@ final class BankingDiagnostics {
         }
     }
 
+    private static void parseNonAllowedMounts(String output, List<String> hits, List<String> suspects) {
+        if (output == null) return;
+        for (String line : output.split("\\R")) {
+            if (!line.startsWith("MOUNT line=")) continue;
+            String mount = line.substring("MOUNT line=".length());
+            String desc = shorten(mount, 300);
+            hits.add(desc);
+            suspects.add("NONALLOWLISTED MOUNT: " + desc);
+        }
+    }
+
     private static void parseVectorHealth(String text, List<String> info, List<String> suspects) {
         if (text == null || text.trim().isEmpty()) {
             info.add("health=unavailable");
@@ -704,14 +764,21 @@ final class BankingDiagnostics {
         boolean cliStatus = text.contains("Framework Version:");
         boolean connectionRefused = text.contains("Connection refused");
         int vectorProcs = 0;
+        int modloaderCount = -1;
         try {
             vectorProcs = Integer.parseInt(token(text, "vector_proc"));
+        } catch (Throwable ignored) {}
+        try {
+            modloaderCount = Integer.parseInt(token(text, "modloader_count"));
         } catch (Throwable ignored) {}
         boolean running = cliStatus || vectorProcs > 0;
         boolean daemon = text.contains("Vector daemon started");
         boolean injected = text.contains("Injected Vector framework into system_server");
         boolean hookFailed = text.contains("HookContext::hook_plt failed");
         boolean zeroModules = text.contains("received 0 module(s) from daemon");
+        boolean dlopenFailed = text.contains("dlopen error") || text.contains("not found");
+        boolean noModuleReached = text.contains("No Vector module reached system_server");
+        boolean afterSystemServerFalse = text.contains("Vector daemon started: afterSystemServer=false");
         boolean logMissing = text.contains("vector_log=missing");
         info.add("cli=" + (cliStatus ? "enabled" : (connectionRefused ? "connection_refused" : "disabled/unknown")));
         info.add("proc=" + vectorProcs);
@@ -724,11 +791,27 @@ final class BankingDiagnostics {
         info.add("log=" + (logMissing ? "missing" : "present"));
         if (hookFailed) info.add("hook_plt_failed=yes");
         if (zeroModules) info.add("zero_modules=yes");
+        if (dlopenFailed) info.add("dlopen_failed=yes");
+        if (noModuleReached) info.add("no_module_reached_ss=yes");
+        if (afterSystemServerFalse) info.add("afterSystemServer=false");
+        if (modloaderCount >= 0) info.add("modloader_count=" + modloaderCount);
         if (hookFailed) {
             suspects.add("VECTOR: zygote HookContext::hook_plt failed");
         }
         if (zeroModules) {
             suspects.add("VECTOR: zygote received 0 module(s) from daemon");
+        }
+        if (dlopenFailed) {
+            suspects.add("VECTOR: dlopen failed for libkazezygisk.so (SUSFS hides /data/system/kazezygisk from app processes)");
+        }
+        if (noModuleReached) {
+            suspects.add("VECTOR: No Vector module reached system_server");
+        }
+        if (afterSystemServerFalse) {
+            suspects.add("VECTOR: daemon started before system_server (afterSystemServer=false)");
+        }
+        if (modloaderCount == 0) {
+            suspects.add("VECTOR: modloader_count=0 (no app process loaded a Zygisk module)");
         }
         if (!logMissing && !injected) {
             suspects.add("VECTOR: running but no 'Injected Vector framework into system_server' marker in current log");
