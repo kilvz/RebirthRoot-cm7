@@ -160,6 +160,7 @@ public class MainActivity extends AppCompatActivity {
     private long lastHandoffDurationMs = -1;
     private boolean surveyRunning;
     private boolean deviceDiagnosisRunning;
+    private boolean bankingDiagnosisRunning;
     private final ExecutorService diagnosticsExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private boolean updateChecking;
@@ -627,6 +628,64 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void runBankingDiagnosis() {
+        if (bankingDiagnosisRunning) return;
+        bankingDiagnosisRunning = true;
+        b.btnBankingDiagnose.setEnabled(false);
+        b.btnBankingDiagnose.setText("Diagnosing banking…");
+        diagnosticsExecutor.execute(() -> {
+            BankingDiagnostics.Result result;
+            try {
+                result = BankingDiagnostics.collect(this, (script, timeoutMs) ->
+                        executeRootScriptStreaming(script, timeoutMs, null, true));
+            } catch (Throwable t) {
+                result = BankingDiagnostics.failure(this, t.toString());
+            }
+            final BankingDiagnostics.Result finalResult = result;
+            main.post(() -> {
+                if (b == null) return;
+                bankingDiagnosisRunning = false;
+                b.btnBankingDiagnose.setEnabled(true);
+                b.btnBankingDiagnose.setText("Diagnose banking compatibility");
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText(
+                            "RebirthRoot banking diagnosis", finalResult.report));
+                }
+                showBankingReportDialog(finalResult.report, finalResult.savedPath);
+                Toast.makeText(this, "Banking diagnosis copied — saved to "
+                        + finalResult.savedPath, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void showBankingReportDialog(String report, String savedPath) {
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextIsSelectable(true);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        int pad = dp(12);
+        tv.setPadding(pad, pad, pad, pad);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle("Banking compatibility diagnosis")
+                .setView(sv)
+                .setPositiveButton("Copy", (d, which) -> {
+                    ClipboardManager clipboard =
+                            (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText(
+                                "RebirthRoot banking diagnosis", report));
+                    }
+                    Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     private void setupSuManagerUi() {
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, SuManagerSupport.LABELS);
@@ -752,6 +811,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnUpdateDismiss.setOnClickListener(v -> dismissUpdate());
         b.btnDeviceSurvey.setOnClickListener(v -> collectDeviceSurvey());
         b.btnDeviceDiagnoseRequest.setOnClickListener(v -> diagnoseAndRequestDeviceSupport());
+        b.btnBankingDiagnose.setOnClickListener(v -> runBankingDiagnosis());
         b.aboutRepoText.setOnClickListener(v ->
                 openUrl(REPO_URL));
         b.tabHome.setOnClickListener(v -> {

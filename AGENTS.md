@@ -32,8 +32,8 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 ## Status / canonical baseline
 
 - **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
-- **Current build: `v2.0.5` (versionCode 398) fixes the KazeSU late-load manager-launch vs KazeZygisk rearm race (delays only KazeSU's own `am start` with a PATH wrapper until `fully_active:true` and no attach tracer), and sets KazeZygisk `anonymous_memory=1` + `custom_linker=1` before late-load for banking-app `/proc/self/maps` compatibility. CM7/X6880 LKM, exploit, SUSFS, and Vector assets are unchanged. Pending on-device validation.**
-- Previous build: `v2.0.4` (versionCode 397) added validated Infinix X6880 / kernel 5.10.246 support including 5.10 KazeSU/SUSFS LKM handoff and updated in-app multi-device wording.
+- **Current build: `v2.0.6` (versionCode 399) adds the read-only "Diagnose banking compatibility" button: app-context Duck timing (native `librootdiag.so`), app-visible root path/stat/open errno scan, maps/mounts/props/packages, SELinux/KazeSU features, KazeZygisk config/status, amwait log, and bank crash log; report copied to clipboard and saved as `RebirthRoot-banking-diag.txt`. No handoff/stealth/LKM/Vector changes over v2.0.5. Pending on-device validation.**
+- Previous build: `v2.0.5` (versionCode 398) fixed the KazeSU late-load manager-launch vs KazeZygisk rearm race (delays only KazeSU's own `am start` with a PATH wrapper until `fully_active:true` and no attach tracer), and sets KazeZygisk `anonymous_memory=1` + `custom_linker=1` before late-load for banking-app `/proc/self/maps` compatibility. CM7/X6880 LKM, exploit, SUSFS, and Vector assets are unchanged.
 - Based on `v1.4.29-cm7` (commit `2559b4f` / versionCode 342), which is the last version confirmed by the user to:
   - work with KazeSU,
   - be clean in Duck Detector,
@@ -148,6 +148,12 @@ Only handoff reliability, no kernel/timing/Zygisk changes:
    - No KazeSU/ksud/module files, LKMs, exploit binaries, or hardening scripts are modified. KazeSU still auto-opens; only its own launch is delayed.
    - Version `v2.0.5` (versionCode 398); validation pending.
 
+18. **Banking compatibility diagnosis button (v2.0.6)**
+   - New `Diagnose banking compatibility` button in the Device info card runs a one-shot read-only diagnosis (`BankingDiagnostics.java` + native read-only helper `librootdiag.so` from `native/rootdiag.c`, packaged in `jniLibs/arm64-v8a`).
+   - App-context (`untrusted_app`) checks: Duck-style `faccessat`/`fchownat` CNTVCT timing (10000 samples, Duck rule anomalies > 7000), `stat`/`open`/errno scan of suspicious root paths (`/data/system/kazezygisk`, `/data/adb/*`, `/data/local/tmp/rebirthroot`, su paths, Vector/Big Brother paths), `/proc/self/maps`/`mountinfo`/`status`, SELinux context/enforce/policy probe, selected props, and visible manager packages.
+   - Root/shell checks: KazeZygisk config/status, SUSFS status/config, KSU feature values, stealth, path labels, `/data/local/tmp/rebirthroot/amwait.log`, modules, suspicious processes, bank crash buffer, kprobes, recent AVC denied, and root-context timing.
+   - Report starts with `SUSPECT SUMMARY`, is auto-copied to clipboard, and saved as `RebirthRoot-banking-diag.txt` (MediaStore Downloads, fallback external files/private files). No state changes, background polling, or handoff/hardening modifications.
+
 ## Known-good assets (v1.4.29 / v1.4.29-fix1)
 
 - KazeSU LKM: `android14-6.1_kernelsu.ko`
@@ -180,8 +186,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=398 \
-REBIRTH_VERSION_NAME=2.0.5 \
+REBIRTH_VERSION_CODE=399 \
+REBIRTH_VERSION_NAME=2.0.6 \
 JAVA_HOME=/home/sppg-wasian/.gradle/jdks/eclipse_adoptium-21-amd64-linux.2 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -193,7 +199,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 398 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 399 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 
@@ -287,7 +293,8 @@ For the current `v1.4.29-fix1` baseline, **do not rebuild the LKMs**; use the ex
 - `/home/sppg-wasian/rebirthroot-fix29` — canonical v1.4.29-fix1 source (commit changes here).
 - `/home/sppg-wasian/rebirthroot-build` — older local repo with v1.4.68 work (git branch `fork-main`); do not treat it as canonical.
 - `/home/sppg-wasian/RebirthRoot-cm7-v1.4.29.apk` — original known-good v1.4.29 APK (for comparison/rollback).
-- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.5.apk` — current test build v2.0.5 (versionCode 398; KazeSU manager-launch vs KazeZygisk rearm race fix + KazeZygisk anonymous_memory/custom_linker compatibility; pending on-device validation).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.6.apk` — current test build v2.0.6 (versionCode 399; adds read-only banking compatibility diagnosis button + native timing/path helper; pending on-device validation).
+- `/home/sppg-wasian/RebirthRoot-cm7-v2.0.5.apk` — previous test build v2.0.5 (versionCode 398; KazeSU manager-launch vs KazeZygisk rearm race fix + KazeZygisk anonymous_memory/custom_linker compatibility).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.4.apk` — previous build v2.0.4 (versionCode 397; multi-device app wording update over v2.0.3).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.3.apk` — previous build v2.0.3 (versionCode 396; adds X6880 5.10 KazeSU/SUSFS LKM handoff assets, exploit already validated).
 - `/home/sppg-wasian/RebirthRoot-cm7-v2.0.2.apk` — previous build v2.0.2 (versionCode 395; experimental Infinix X6880 5.10.246 143466 profile, no X6880 LKM handoff yet).
