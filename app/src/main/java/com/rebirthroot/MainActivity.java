@@ -2146,22 +2146,6 @@ public class MainActivity extends AppCompatActivity {
             boolean triedRoot = false;
             boolean triedSu = false;
             if (preferSu) {
-                // The engine service (shell uid) can run `su` through KazeSU su_compat
-                // and is the transport that still works right after late-load.
-                // /system/bin/su is not visible from the app process (error=2) and the
-                // legacy TCP root-shell socket can be stale after late-load, which used
-                // to burn the full timeout (50 s in SUSFS hardening) before falling back.
-                String viaEngine = engine.runSuCommandBlocking(script);
-                if (!rootScriptFailed(viaEngine)) {
-                    if (sink != null && viaEngine != null) {
-                        for (String ln : viaEngine.split("\\R")) {
-                            if (!ln.isEmpty()) {
-                                try { sink.accept(ln); } catch (Throwable ignored) {}
-                            }
-                        }
-                    }
-                    return viaEngine;
-                }
                 out = runSuDirectStreaming(script, timeoutMs, sink);
                 triedSu = true;
             } else {
