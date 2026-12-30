@@ -271,12 +271,10 @@ public class MainActivity extends AppCompatActivity {
         s.append("  i=$((i+1))\n");
         s.append("done\n");
         s.append("\"$KSUD\" susfs status 2>&1\n");
+        // Keep the v1.4.29-equivalent single sus_path entry. Adding /data/adb,
+        // /data/local/tmp/rebirthroot or /data/local/tmp/ROOTED_FLAG here was
+        // followed by banking-app RASP crashes even with late-injection defaults.
         s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
-        // Hide the root manager dir and the root staging dir from non-allowlisted apps
-        // as well (root availability evidence for banking RASP checks).
-        s.append("\"$KSUD\" susfs add-sus-path /data/adb 2>&1\n");
-        s.append("\"$KSUD\" susfs add-sus-path /data/local/tmp/rebirthroot 2>&1\n");
-        s.append("\"$KSUD\" susfs add-sus-path /data/local/tmp/ROOTED_FLAG 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
@@ -302,7 +300,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("id=kazezygisk_hide\nname=KazeZygisk SUSFS hide\nversion=v2\nversionCode=2\nauthor=RebirthRoot\ndescription=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\nPROP\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n");
         s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod ");
-        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\n\"$KSUD\" susfs add-sus-path /data/adb >> \"$LOG\" 2>&1\n\"$KSUD\" susfs add-sus-path /data/local/tmp/rebirthroot >> \"$LOG\" 2>&1\n\"$KSUD\" susfs add-sus-path /data/local/tmp/ROOTED_FLAG >> \"$LOG\" 2>&1\nSVC\n");
+        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n\"$KSUD\" susfs add-sus-path /data/system/kazezygisk >> \"$LOG\" 2>&1\nSVC\n");
         s.append("chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n");
         s.append("chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n");
         s.append("\n");
