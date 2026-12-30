@@ -170,6 +170,14 @@ final class SuManagerSupport {
         return s.toString();
     }
 
+    static String lockStagingDirCommand() {
+        // /data/local/tmp/rebirthroot holds the exploit binary, LKMs and logs.
+        // Keep it owned by shell so Shizuku (uid 2000) and root can use it,
+        // while untrusted apps (including banking apps) cannot even stat/open it.
+        return "chown 2000:2000 /data/local/tmp/rebirthroot 2>/dev/null\n"
+                + "chmod 700 /data/local/tmp/rebirthroot 2>/dev/null\n";
+    }
+
     /**
      * Stage 1 of handoff: copy the pre-extracted helper/LKMs from the app cache
      * with the live root shell, write allowlist+feature config, and load the
@@ -184,6 +192,7 @@ final class SuManagerSupport {
         s.append("CACHE=").append(shellQuote(cacheDir)).append('\n');
         s.append("D=/data/local/tmp/rebirthroot\n");
         s.append("mkdir -p \"$D\" 2>/dev/null\n");
+        s.append(lockStagingDirCommand());
         // Undo the fix8 module service.sh max-retry edit if it was applied.
         s.append("for F in /data/adb/modules/*/service.sh; do\n");
         s.append("  if [ -f \"$F.rebirth-orig\" ]; then\n");
@@ -276,6 +285,7 @@ final class SuManagerSupport {
             s.append("echo \"$HELP\" | grep -q -- '--allow-shell' && ALLOW=\"--allow-shell\"\n");
         }
         s.append("echo REBIRTH_SU_ALLOW_SHELL=$ALLOW\n");
+        s.append(lockStagingDirCommand());
         s.append("echo REBIRTH_SU_END\n");
         return s.toString();
     }
@@ -327,45 +337,46 @@ final class SuManagerSupport {
         // "Unable to get socket name" (framework soft reboot).
         s.append("AMWAIT=/data/local/tmp/rebirthroot/amwait\n");
         s.append("mkdir -p \"$AMWAIT\" 2>/dev/null\n");
+        s.append(lockStagingDirCommand());
         s.append("rm -f /data/local/tmp/rebirthroot/amwait.log 2>/dev/null\n");
         s.append("cat > \"$AMWAIT/am\" <<'AMWAIT_SCRIPT'\n");
         s.append("#!/system/bin/sh\n");
         s.append("LOG=/data/local/tmp/rebirthroot/amwait.log\n");
         s.append("ARG1=\"$1\"\n");
-        s.append("echo \"amwait start arg1=${ARG1}\" >> \"$LOG\" 2>/dev/null\n");
         s.append("if [ \"$ARG1\" = \"start\" ]; then\n");
         s.append("  KSUD=\n");
         s.append("  [ -x /data/adb/ksud ] && KSUD=/data/adb/ksud\n");
         s.append("  [ -z \"$KSUD\" ] && [ -x /data/adb/ksu/bin/ksud ] && KSUD=/data/adb/ksu/bin/ksud\n");
         s.append("  [ -z \"$KSUD\" ] && [ -x /data/local/tmp/rebirthroot/ksud ] && KSUD=/data/local/tmp/rebirthroot/ksud\n");
+        s.append("  MARK=0\n");
+        s.append("  [ -f /data/adb/ksu/.kazezygisk ] && MARK=1\n");
         s.append("  ST=\n");
         s.append("  [ -n \"$KSUD\" ] && ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
-        s.append("  case \"$ST\" in\n");
-        s.append("    *\"enabled\":true*)\n");
-        s.append("      i=0\n");
-        s.append("      while [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done\n");
-        s.append("      i=0\n");
-        s.append("      while [ $i -lt 20 ]; do\n");
-        s.append("        ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
-        s.append("        if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n");
-        s.append("          if ! ps -A -o NAME,ARGS 2>/dev/null | grep -qE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace '; then\n");
-        s.append("            break\n");
-        s.append("          fi\n");
-        s.append("        fi\n");
-        s.append("        sleep 0.1\n");
-        s.append("        i=$((i+1))\n");
-        s.append("      done\n");
-        s.append("      sleep 0.2\n");
-        s.append("      echo \"amwait settled i=$i\" >> \"$LOG\" 2>/dev/null\n");
-        s.append("      ;;\n");
-        s.append("    *)\n");
-        s.append("      echo \"amwait skip: kazezygisk not enabled\" >> \"$LOG\" 2>/dev/null\n");
-        s.append("      ;;\n");
-        s.append("  esac\n");
+        s.append("  echo \"amwait start arg1=${ARG1} args=$* mark=${MARK} ksud=${KSUD}\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("  if [ \"$MARK\" = \"1\" ] || echo \"$ST\" | grep -q '\"enabled\":true'; then\n");
+        s.append("    i=0\n");
+        s.append("    while [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done\n");
+        s.append("    i=0\n");
+        s.append("    TR=1\n");
+        s.append("    while [ $i -lt 30 ]; do\n");
+        s.append("      [ -n \"$KSUD\" ] && ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("      TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n");
+        s.append("      if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then\n");
+        s.append("        break\n");
+        s.append("      fi\n");
+        s.append("      sleep 0.1\n");
+        s.append("      i=$((i+1))\n");
+        s.append("    done\n");
+        s.append("    sleep 0.2\n");
+        s.append("    echo \"amwait settled i=$i mark=$MARK tracer=$TR status=$ST\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("  else\n");
+        s.append("    echo \"amwait skip: kazezygisk not enabled mark=$MARK status=$ST\" >> \"$LOG\" 2>/dev/null\n");
+        s.append("  fi\n");
         s.append("fi\n");
         s.append("exec /system/bin/am \"$@\"\n");
         s.append("AMWAIT_SCRIPT\n");
         s.append("chmod 755 \"$AMWAIT/am\" 2>/dev/null\n");
+        s.append(lockStagingDirCommand());
         // Resolve a standalone executable. /data/adb/ksud is refreshed in
         // preload; libksud.so in /data/app is only a last-resort fallback.
         s.append("EXEC=\n");

@@ -205,6 +205,8 @@ public class MainActivity extends AppCompatActivity {
         StringBuilder s = new StringBuilder();
         s.append(SuManagerSupport.ksudPrelude(ksudPath));
         s.append("if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n");
+        s.append("mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
+        s.append(SuManagerSupport.lockStagingDirCommand());
         s.append("# Manual mode: stop SUSFS and its sus_path hook, then hide by SELinux label.\n");
         s.append("\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n");
         s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
@@ -242,29 +244,17 @@ public class MainActivity extends AppCompatActivity {
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
         s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append(SuManagerSupport.lockStagingDirCommand());
         s.append("echo HARDEN_DONE\n");
         return s.toString();
     }
 
-    private static String buildSusfsHardenScript(String cacheLkmPath, String ksudPath,
-                                                 boolean auto, boolean ensureZygisk) {
-        String guardAsset = EngineManager.activeSusfsLkmAsset();
-        String guardPath = EngineManager.lkmPath(guardAsset);
-        String guardModulePath = "/data/adb/modules/kazezygisk_hide/" + guardAsset;
-        StringBuilder s = new StringBuilder();
-        s.append(SuManagerSupport.ksudPrelude(ksudPath));
-        s.append("if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n");
-        s.append("LKM=").append(guardPath).append("\n");
-        s.append("if [ ! -s \"$LKM\" ]; then\n");
-        s.append("  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
-        s.append("  cp ").append(SuManagerSupport.shellQuote(cacheLkmPath == null ? "" : cacheLkmPath)).append(" \"$LKM\" 2>/dev/null\n");
-        s.append("  chmod 644 \"$LKM\" 2>/dev/null\n");
-        s.append("fi\n");
-        s.append("if [ ! -s \"$LKM\" ]; then\n");
-        s.append("  echo 'SUSFS_HARDEN: patched LKM missing'\n");
-        s.append("  echo SUSFS_HARDEN_DONE\n");
-        s.append("  exit 0\n");
-        s.append("fi\n");
+    /**
+     * Shared SUSFS load + persistence tail used by both normal hardening and
+     * Repair KazeZygisk. Expects $KSUD and $LKM to be set by the caller.
+     */
+    private static void appendSusfsHardenCore(StringBuilder s, String guardModulePath,
+                                              boolean ensureZygisk) {
         s.append("# Restore the proven v1.4.12 SUSFS setup order.\n");
         s.append("\"$KSUD\" susfs autoload disable 2>&1\n");
         s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
@@ -287,7 +277,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
         s.append("\"$KSUD\" feature set selinux_hide 1 2>&1\n");
         s.append("\"$KSUD\" feature save >/dev/null 2>&1\n");
-        if (!auto) {
+        if (ensureZygisk) {
             s.append("if ! \"$KSUD\" kazezygisk status 2>/dev/null | grep -q '\"enabled\":true'; then\n");
             s.append("  \"$KSUD\" kazezygisk on 2>&1\n");
             s.append("else\n");
@@ -311,9 +301,33 @@ public class MainActivity extends AppCompatActivity {
         s.append("chmod 644 /data/adb/modules/kazezygisk_hide/module.prop\n");
         s.append("chmod 755 /data/adb/modules/kazezygisk_hide/post-fs-data.sh\n");
         s.append("\n");
+    }
+
+    private static String buildSusfsHardenScript(String cacheLkmPath, String ksudPath,
+                                                 boolean auto, boolean ensureZygisk) {
+        String guardAsset = EngineManager.activeSusfsLkmAsset();
+        String guardPath = EngineManager.lkmPath(guardAsset);
+        String guardModulePath = "/data/adb/modules/kazezygisk_hide/" + guardAsset;
+        StringBuilder s = new StringBuilder();
+        s.append(SuManagerSupport.ksudPrelude(ksudPath));
+        s.append("if [ -z \"$KSUD\" ]; then echo 'SUSFS_HARDEN: no ksud found'; exit 0; fi\n");
+        s.append("LKM=").append(guardPath).append("\n");
+        s.append("if [ ! -s \"$LKM\" ]; then\n");
+        s.append("  mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
+        s.append(SuManagerSupport.lockStagingDirCommand());
+        s.append("  cp ").append(SuManagerSupport.shellQuote(cacheLkmPath == null ? "" : cacheLkmPath)).append(" \"$LKM\" 2>/dev/null\n");
+        s.append("  chmod 644 \"$LKM\" 2>/dev/null\n");
+        s.append("fi\n");
+        s.append("if [ ! -s \"$LKM\" ]; then\n");
+        s.append("  echo 'SUSFS_HARDEN: patched LKM missing'\n");
+        s.append("  echo SUSFS_HARDEN_DONE\n");
+        s.append("  exit 0\n");
+        s.append("fi\n");
+        appendSusfsHardenCore(s, guardModulePath, ensureZygisk);
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
         s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append(SuManagerSupport.lockStagingDirCommand());
         s.append("echo SUSFS_HARDEN_DONE\n");
         return s.toString();
     }
@@ -2320,48 +2334,79 @@ public class MainActivity extends AppCompatActivity {
                 "KazeSU manager repaired", script, 45_000);
     }
 
-    private String buildKazeZygiskRepairScript(String ksudPath) {
-        return SuManagerSupport.ksudPrelude(ksudPath)
-                + "if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_REPAIR_NO_KSUD; exit 0; fi\n"
-                + "echo '## before'\n"
-                + "\"$KSUD\" kazezygisk status 2>&1\n"
-                + "echo '## clear susfs/sus_path'\n"
-                + "\"$KSUD\" susfs autoload disable 2>&1 || true\n"
-                + "\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n"
-                + "\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1 || true\n"
-                + "if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n"
-                + "  \"$KSUD\" susfs unload 2>&1 || true\n"
-                + "else\n"
-                + "  echo susfs_not_loaded\n"
-                + "fi\n"
-                + "echo '## allow zygote/system_server to dlopen kazezygisk libs'\n"
-                + "[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1 || true\n"
-                + "echo '## guard clear'\n"
-                + "\"$KSUD\" kazezygisk guard clear 2>&1\n"
-                + "echo '## quarantine clear'\n"
-                + "\"$KSUD\" kazezygisk quarantine clear 2>&1\n"
-                + "echo '## verify'\n"
-                + "\"$KSUD\" kazezygisk verify 2>&1\n"
-                + "echo '## enable'\n"
-                + "\"$KSUD\" kazezygisk on 2>&1\n"
-                + "echo '## rearm'\n"
-                + "\"$KSUD\" kazezygisk rearm 2>&1\n"
-                + "i=0\n"
-                + "while [ $i -lt 150 ]; do\n"
-                + "  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
-                + "  TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n"
-                + "  if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n"
-                + "  sleep 0.2\n"
-                + "  i=$((i+1))\n"
-                + "done\n"
-                + "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
-                + "if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n"
-                + "  echo KAZEZYGISK_REPAIR_ACTIVE\n"
-                + "  [ -d /data/system/kazezygisk ] && chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1 || true\n"
-                + "else\n"
-                + "  echo KAZEZYGISK_REPAIR_INCOMPLETE\n"
-                + "fi\n"
-                + "echo KAZEZYGISK_REPAIR_DONE\n";
+    private String buildKazeZygiskRepairScript(String ksudPath, boolean restoreSusfs) {
+        String guardAsset = EngineManager.activeSusfsLkmAsset();
+        String guardPath = EngineManager.lkmPath(guardAsset);
+        String guardModulePath = "/data/adb/modules/kazezygisk_hide/" + guardAsset;
+        StringBuilder s = new StringBuilder();
+        s.append(SuManagerSupport.ksudPrelude(ksudPath));
+        s.append("if [ -z \"$KSUD\" ]; then echo KAZEZYGISK_REPAIR_NO_KSUD; exit 0; fi\n");
+        s.append("echo '## before'\n");
+        s.append("\"$KSUD\" kazezygisk status 2>&1\n");
+        s.append("echo '## clear susfs/sus_path'\n");
+        s.append("\"$KSUD\" susfs autoload disable 2>&1 || true\n");
+        s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n");
+        s.append("\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1 || true\n");
+        s.append("if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
+        s.append("  \"$KSUD\" susfs unload 2>&1 || true\n");
+        s.append("else\n");
+        s.append("  echo susfs_not_loaded\n");
+        s.append("fi\n");
+        s.append("echo '## allow zygote/system_server to dlopen kazezygisk libs'\n");
+        s.append("[ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1 || true\n");
+        s.append("echo '## guard clear'\n");
+        s.append("\"$KSUD\" kazezygisk guard clear 2>&1\n");
+        s.append("echo '## quarantine clear'\n");
+        s.append("\"$KSUD\" kazezygisk quarantine clear 2>&1\n");
+        s.append("echo '## verify'\n");
+        s.append("\"$KSUD\" kazezygisk verify 2>&1\n");
+        s.append("echo '## enable'\n");
+        s.append("\"$KSUD\" kazezygisk on 2>&1\n");
+        s.append("echo '## rearm'\n");
+        s.append("\"$KSUD\" kazezygisk rearm 2>&1\n");
+        s.append("i=0\n");
+        s.append("while [ $i -lt 150 ]; do\n");
+        s.append("  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("  TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n");
+        s.append("  if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n");
+        s.append("  sleep 0.2\n");
+        s.append("  i=$((i+1))\n");
+        s.append("done\n");
+        s.append("ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("if echo \"$ST\" | grep -q '\"fully_active\":true'; then\n");
+        s.append("  echo KAZEZYGISK_REPAIR_ACTIVE\n");
+        if (restoreSusfs) {
+            // Repair KazeZygisk must not leave the device in manual hide mode.
+            // Re-arm the profile's SUSFS guard LKM and sus_path after rearm.
+            s.append("  LKM=").append(guardPath).append("\n");
+            s.append("  if [ ! -s \"$LKM\" ] && [ -s /data/adb/modules/kazezygisk_hide/")
+                    .append(guardAsset).append(" ]; then\n");
+            s.append("    cp /data/adb/modules/kazezygisk_hide/").append(guardAsset)
+                    .append(" \"$LKM\" 2>/dev/null; chmod 644 \"$LKM\" 2>/dev/null\n");
+            s.append("  fi\n");
+            s.append("  if [ -s \"$LKM\" ]; then\n");
+            appendSusfsHardenCore(s, guardModulePath, false);
+            s.append("  else\n");
+            s.append("    echo KAZEZYGISK_REPAIR_NO_GUARD_LKM\n");
+            s.append("  fi\n");
+            s.append("  setenforce 1 2>&1\n");
+            s.append("  echo \"enforce=$(getenforce)\"\n");
+            s.append("  \"$KSUD\" susfs status 2>&1\n");
+            s.append("  ls -ldZ /data/system/kazezygisk 2>&1\n");
+            s.append("  if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
+            s.append("    echo SUSFS_HARDEN_DONE\n");
+            s.append("  else\n");
+            s.append("    echo KAZEZYGISK_REPAIR_SUSFS_FAILED\n");
+            s.append("  fi\n");
+        } else {
+            s.append("  [ -d /data/system/kazezygisk ] && chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1 || true\n");
+        }
+        s.append("else\n");
+        s.append("  echo KAZEZYGISK_REPAIR_INCOMPLETE\n");
+        s.append("fi\n");
+        s.append(SuManagerSupport.lockStagingDirCommand());
+        s.append("echo KAZEZYGISK_REPAIR_DONE\n");
+        return s.toString();
     }
 
     private void repairKazeZygisk() {
@@ -2377,9 +2422,13 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         String ksudPath = SuManagerSupport.resolveKsudPath(this, pkg);
-        String script = buildKazeZygiskRepairScript(ksudPath);
-        runHardeningScript("Repair KazeZygisk", "KAZEZYGISK_REPAIR_DONE",
-                "KazeZygisk repaired", script, 45_000);
+        boolean restoreSusfs = !"manual".equals(hardeningMode);
+        String script = buildKazeZygiskRepairScript(ksudPath, restoreSusfs);
+        String marker = restoreSusfs ? "SUSFS_HARDEN_DONE" : "KAZEZYGISK_REPAIR_DONE";
+        String success = restoreSusfs
+                ? "KazeZygisk repaired; SUSFS restored"
+                : "KazeZygisk repaired";
+        runHardeningScript("Repair KazeZygisk", marker, success, script, 90_000);
     }
 
     private String buildKazeZygiskEnsureScript(String ksudPath) {

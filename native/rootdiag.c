@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <sched.h>
@@ -20,33 +21,47 @@
 #ifndef __NR_fchownat
 #define __NR_fchownat 54
 #endif
-#ifndef __NR_faccessat2
-#define __NR_faccessat2 439
-#endif
 #ifndef __NR_gettid
 #define __NR_gettid 178
 #endif
 
-static inline uint64_t cntvct(void) {
+static inline uint64_t cntfrq(void) {
     uint64_t v;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
     return v;
 }
 
-static inline long raw_syscall6(long nr, long a1, long a2, long a3,
-                                long a4, long a5, long a6) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a1;
-    register long x1 __asm__("x1") = a2;
-    register long x2 __asm__("x2") = a3;
-    register long x3 __asm__("x3") = a4;
-    register long x4 __asm__("x4") = a5;
-    register long x5 __asm__("x5") = a6;
+/*
+ * Exact ARM64 syscall timing sequence used by Duck Detector's
+ * ksu_syscall_timing_native_bridge.cpp: ISB around both CNTVCT reads and the
+ * same raw syscall ABI. Keeping this identical matters because the difference
+ * between faccessat and fchownat is only a few counter ticks.
+ */
+__attribute__((noinline)) static long timed_syscall(uint64_t number, uint64_t a0,
+                                                    uint64_t a1, uint64_t a2,
+                                                    uint64_t a3, uint64_t a4,
+                                                    uint64_t *ticks) {
+    uint64_t begin, end;
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tisb"
+                     : "=r"(begin)
+                     :
+                     : "memory");
+    register uint64_t x0 __asm__("x0") = a0;
+    register uint64_t x1 __asm__("x1") = a1;
+    register uint64_t x2 __asm__("x2") = a2;
+    register uint64_t x3 __asm__("x3") = a3;
+    register uint64_t x4 __asm__("x4") = a4;
+    register uint64_t x8 __asm__("x8") = number;
     __asm__ volatile("svc #0"
                      : "+r"(x0)
-                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                     : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x8)
+                     : "memory", "cc");
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tisb"
+                     : "=r"(end)
+                     :
                      : "memory");
-    return x0;
+    *ticks = end - begin;
+    return (long)x0;
 }
 
 static int cmp_u64(const void *a, const void *b) {
@@ -67,30 +82,39 @@ enum call_kind {
     CALL_FACCESSAT_VALID,
     CALL_FCHOWNAT_VALID,
     CALL_GETTID,
-    CALL_FACCESSAT2_INVALID,
-    CALL_DUCK_FACCESSAT,
-    CALL_DUCK_FCHOWNAT
+    CALL_DUCK_FACCESSAT_NEG1,
+    CALL_DUCK_FCHOWNAT_NEG1
 };
 
-static long do_call(enum call_kind k, const char *path) {
+static long do_call(enum call_kind k, const char *path, uint64_t *ticks) {
     switch (k) {
     case CALL_FACCESSAT_INVALID:
-        return raw_syscall6(__NR_faccessat, AT_FDCWD, (long)path, 8, 0, 0, 0);
+        /* faccessat(dirfd, path, mode=8 invalid, flags=0) */
+        return timed_syscall(__NR_faccessat, (uint64_t)AT_FDCWD,
+                             (uint64_t)(uintptr_t)path, 8, 0, 0, ticks);
     case CALL_FCHOWNAT_INVALID:
-        return raw_syscall6(__NR_fchownat, AT_FDCWD, (long)path, -1, -1, 0x40, 0);
+        /* fchownat(dirfd, path, -1, -1, flags=0x40 invalid) */
+        return timed_syscall(__NR_fchownat, (uint64_t)AT_FDCWD,
+                             (uint64_t)(uintptr_t)path, (uint64_t)-1,
+                             (uint64_t)-1, 0x40, ticks);
     case CALL_FACCESSAT_VALID:
-        return raw_syscall6(__NR_faccessat, AT_FDCWD, (long)path, 4, 0, 0, 0);
+        return timed_syscall(__NR_faccessat, (uint64_t)AT_FDCWD,
+                             (uint64_t)(uintptr_t)path, 4, 0, 0, ticks);
     case CALL_FCHOWNAT_VALID:
-        return raw_syscall6(__NR_fchownat, AT_FDCWD, (long)path, -1, -1, 0, 0);
-    case CALL_FACCESSAT2_INVALID:
-        return raw_syscall6(__NR_faccessat2, AT_FDCWD, (long)path, 8, 0, 0, 0);
-    case CALL_DUCK_FACCESSAT:
-        return raw_syscall6(__NR_faccessat, -1, 0, -1, 0, 0, 0);
-    case CALL_DUCK_FCHOWNAT:
-        return raw_syscall6(__NR_fchownat, -1, 0, 0, 0, -1, 0);
+        return timed_syscall(__NR_fchownat, (uint64_t)AT_FDCWD,
+                             (uint64_t)(uintptr_t)path, (uint64_t)-1,
+                             (uint64_t)-1, 0, ticks);
+    case CALL_DUCK_FACCESSAT_NEG1:
+        /* Duck Detector: faccessat(-1, NULL, -1, 0) */
+        return timed_syscall(__NR_faccessat, (uint64_t)-1, 0, (uint64_t)-1,
+                             0, 0, ticks);
+    case CALL_DUCK_FCHOWNAT_NEG1:
+        /* Duck Detector: fchownat(-1, NULL, 0, 0, -1) */
+        return timed_syscall(__NR_fchownat, (uint64_t)-1, 0, 0, 0,
+                             (uint64_t)-1, ticks);
     case CALL_GETTID:
     default:
-        return raw_syscall6(__NR_gettid, 0, 0, 0, 0, 0, 0);
+        return timed_syscall(__NR_gettid, 0, 0, 0, 0, 0, ticks);
     }
 }
 
@@ -101,9 +125,8 @@ static const char *kind_name(enum call_kind k) {
     case CALL_FACCESSAT_VALID: return "faccessat_valid_mode4";
     case CALL_FCHOWNAT_VALID: return "fchownat_valid_flags0";
     case CALL_GETTID: return "gettid";
-    case CALL_FACCESSAT2_INVALID: return "faccessat2_mode8";
-    case CALL_DUCK_FACCESSAT: return "duck_faccessat_neg1";
-    case CALL_DUCK_FCHOWNAT: return "duck_fchownat_neg1";
+    case CALL_DUCK_FACCESSAT_NEG1: return "duck_faccessat_neg1";
+    case CALL_DUCK_FCHOWNAT_NEG1: return "duck_fchownat_neg1";
     }
     return "unknown";
 }
@@ -113,6 +136,36 @@ static int pin_cpu(int cpu) {
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
     return sched_setaffinity(0, sizeof(set), &set);
+}
+
+/* Mirrors Duck Detector preferred_cpu(): highest-frequency allowed CPU,
+ * falling back to the current/allowed CPU when cpufreq is unavailable. */
+static int preferred_cpu(const cpu_set_t *allowed) {
+    int best = -1;
+    unsigned long best_freq = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (!CPU_ISSET(cpu, allowed)) continue;
+        char path[128];
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        FILE *f = fopen(path, "r");
+        unsigned long freq = 0;
+        if (f) {
+            if (fscanf(f, "%lu", &freq) != 1) freq = 0;
+            fclose(f);
+        }
+        if (freq > best_freq) {
+            best = cpu;
+            best_freq = freq;
+        }
+    }
+    if (best >= 0) return best;
+    int cur = sched_getcpu();
+    if (cur >= 0 && cur < CPU_SETSIZE && CPU_ISSET(cur, allowed)) return cur;
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (CPU_ISSET(cpu, allowed)) return cpu;
+    }
+    return -1;
 }
 
 static void run_pair(const char *label, enum call_kind a, enum call_kind b,
@@ -126,69 +179,108 @@ static void run_pair(const char *label, enum call_kind a, enum call_kind b,
         return;
     }
     const char *path = "/data/local/tmp/.rootdiag_probe";
+    uint64_t ticks = 0;
     long ra = 0, rb = 0;
     for (int i = 0; i < 256; i++) {
-        do_call(a, path);
-        do_call(b, path);
+        do_call(a, path, &ticks);
+        do_call(b, path, &ticks);
     }
+    /* Two consecutive loops, exactly like Duck Detector. */
     for (size_t i = 0; i < n; i++) {
-        uint64_t t0 = cntvct();
-        long r = do_call(a, path);
-        uint64_t t1 = cntvct();
+        long r = do_call(a, path, &ticks);
         if (i == 0) ra = r;
-        ta[i] = t1 - t0;
+        ta[i] = ticks;
     }
     for (size_t i = 0; i < n; i++) {
-        uint64_t t0 = cntvct();
-        long r = do_call(b, path);
-        uint64_t t1 = cntvct();
+        long r = do_call(b, path, &ticks);
         if (i == 0) rb = r;
-        tb[i] = t1 - t0;
+        tb[i] = ticks;
     }
     qsort(ta, n, sizeof(uint64_t), cmp_u64);
     qsort(tb, n, sizeof(uint64_t), cmp_u64);
 
     size_t anomalies = 0;
-    uint64_t sdiff = 0;
     for (size_t i = 0; i < n; i++) {
-        if (ta[i] > tb[i] + 1) anomalies++;
-        sdiff += ta[i] >= tb[i] ? ta[i] - tb[i] : tb[i] - ta[i];
+        /* Match Duck's unsigned comparison: access[i] > chown[i] + 1. */
+        if (ta[i] > tb[i] + (uint64_t)1) anomalies++;
     }
     const char *verdict = "INFO";
     if (duck_rule) verdict = anomalies > 7000 ? "SUSPECT" : "PASS";
     printf("TIMING label=%s a=%s b=%s cpu=%d n=%zu anomalies=%zu threshold=7000 "
            "verdict=%s a_p50=%" PRIu64 " a_p99=%" PRIu64 " a_max=%" PRIu64
            " b_p50=%" PRIu64 " b_p99=%" PRIu64 " b_max=%" PRIu64
-           " mean_delta=%.2f a_ret=%ld b_ret=%ld a_errno=%d b_errno=%d\n",
+           " a_ret=%ld b_ret=%ld a_errno=%d b_errno=%d\n",
            label, kind_name(a), kind_name(b), cpu, n, anomalies, verdict,
            pct(ta, n, 0.50), pct(ta, n, 0.99), ta[n - 1],
            pct(tb, n, 0.50), pct(tb, n, 0.99), tb[n - 1],
-           (double)sdiff / (double)n,
            ra, rb,
            ra < 0 ? (int)(-ra) : 0, rb < 0 ? (int)(-rb) : 0);
     free(ta);
     free(tb);
 }
 
-static int run_timing(int requested_cpu, size_t n) {
-    int cur = sched_getcpu();
-    if (pin_cpu(requested_cpu) != 0) {
-        printf("ROOTDIAG_PIN cpu=%d error=%d msg=\"%s\"\n",
-               requested_cpu, errno, strerror(errno));
+static int drop_to_uid(uid_t uid) {
+    if (setgroups(0, NULL) != 0) {
+        fprintf(stderr, "ROOTDIAG_ASUID setgroups error=%d msg=\"%s\"\n",
+                errno, strerror(errno));
+        return -1;
     }
-    printf("ROOTDIAG_TIMING uid=%d euid=%d entry_cpu=%d pinned_cpu=%d "
-           "cntvct_freq_hz=13000000 samples=%zu\n",
-           (int)getuid(), (int)geteuid(), cur, requested_cpu, n);
-    run_pair("duck_exact", CALL_FACCESSAT_INVALID, CALL_FCHOWNAT_INVALID,
-             requested_cpu, n, true);
-    run_pair("duck_args", CALL_DUCK_FACCESSAT, CALL_DUCK_FCHOWNAT,
-             requested_cpu, n, true);
-    run_pair("faccessat2_control", CALL_FACCESSAT2_INVALID, CALL_FCHOWNAT_INVALID,
-             requested_cpu, n, false);
+    if (setresgid(uid, uid, uid) != 0) {
+        fprintf(stderr, "ROOTDIAG_ASUID setresgid error=%d msg=\"%s\"\n",
+                errno, strerror(errno));
+        return -1;
+    }
+    if (setresuid(uid, uid, uid) != 0) {
+        fprintf(stderr, "ROOTDIAG_ASUID setresuid error=%d msg=\"%s\"\n",
+                errno, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int run_timing(int requested_cpu, long as_uid, size_t n) {
+    cpu_set_t saved, allowed;
+    CPU_ZERO(&saved);
+    CPU_ZERO(&allowed);
+    bool has_allowed = false;
+    bool has_saved = sched_getaffinity(0, sizeof(saved), &saved) == 0;
+    if (has_saved) {
+        allowed = saved;
+        has_allowed = true;
+    } else {
+        for (int c = 0; c < CPU_SETSIZE; c++) CPU_SET(c, &allowed);
+        has_allowed = true;
+    }
+    int cpu = requested_cpu;
+    if (cpu < 0 || !CPU_ISSET(cpu, &allowed)) {
+        cpu = preferred_cpu(&allowed);
+    }
+    if (cpu < 0) cpu = sched_getcpu();
+    bool bound = false;
+    if (cpu >= 0) bound = pin_cpu(cpu) == 0;
+    if (!bound) {
+        printf("ROOTDIAG_PIN cpu=%d error=%d msg=\"%s\"\n",
+               cpu, errno, strerror(errno));
+    }
+    uint64_t freq = cntfrq();
+    uid_t drop_uid = (uid_t)as_uid;
+    if (as_uid >= 0) {
+        if (geteuid() != 0) {
+            fprintf(stderr, "ROOTDIAG_ASUID requires root (euid=%d)\n", (int)geteuid());
+            return 3;
+        }
+        if (drop_to_uid(drop_uid) != 0) return 3;
+    }
+    printf("ROOTDIAG_TIMING requested_cpu=%d pinned_cpu=%d bound=%d "
+           "cntvct_freq_hz=%" PRIu64 " samples=%zu as_uid=%ld uid=%d euid=%d\n",
+           requested_cpu, cpu, bound ? 1 : 0, freq, n, as_uid,
+           (int)getuid(), (int)geteuid());
+    run_pair("duck_exact", CALL_DUCK_FACCESSAT_NEG1, CALL_DUCK_FCHOWNAT_NEG1,
+             cpu, n, true);
     run_pair("valid_control", CALL_FACCESSAT_VALID, CALL_FCHOWNAT_VALID,
-             requested_cpu, n, false);
-    run_pair("gettid_control", CALL_GETTID, CALL_GETTID,
-             requested_cpu, n, false);
+             cpu, n, false);
+    run_pair("gettid_control", CALL_GETTID, CALL_GETTID, cpu, n, false);
+    if (has_saved && bound) sched_setaffinity(0, sizeof(saved), &saved);
     return 0;
 }
 
@@ -237,7 +329,10 @@ static void check_path(const char *path) {
 }
 
 static void usage(const char *argv0) {
-    fprintf(stderr, "usage: %s timing [--samples N] [--cpu N] | paths <path>...\n", argv0);
+    fprintf(stderr,
+            "usage: %s timing [--samples N] [--cpu N] [--as-uid N] | "
+            "paths [--as-uid N] <path>...\n",
+            argv0);
 }
 
 int main(int argc, char **argv) {
@@ -249,27 +344,46 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "timing") == 0) {
         size_t n = 10000;
-        int cpu = 4;
+        int cpu = -1;
+        long as_uid = -1;
         for (int i = 2; i < argc; i++) {
             if (strcmp(argv[i], "--samples") == 0 && i + 1 < argc) {
                 n = (size_t)strtoul(argv[++i], NULL, 10);
             } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
                 cpu = atoi(argv[++i]);
+            } else if (strcmp(argv[i], "--as-uid") == 0 && i + 1 < argc) {
+                as_uid = strtol(argv[++i], NULL, 10);
             }
         }
         if (n < 100 || n > 200000) {
             fprintf(stderr, "invalid samples\n");
             return 2;
         }
-        if (cpu < 0 || cpu > 64) cpu = 4;
-        return run_timing(cpu, n);
+        if (cpu < 0 || cpu > 64) cpu = -1;
+        return run_timing(cpu, as_uid, n);
     }
     if (strcmp(argv[1], "paths") == 0) {
-        if (argc < 3) {
+        long as_uid = -1;
+        int first = 2;
+        if (argc > 4 && strcmp(argv[2], "--as-uid") == 0) {
+            as_uid = strtol(argv[3], NULL, 10);
+            first = 4;
+        }
+        if (argc <= first) {
             usage(argv[0]);
             return 2;
         }
-        for (int i = 2; i < argc; i++) check_path(argv[i]);
+        if (as_uid >= 0) {
+            if (geteuid() != 0) {
+                fprintf(stderr, "ROOTDIAG_ASUID requires root (euid=%d)\n",
+                        (int)geteuid());
+                return 3;
+            }
+            if (drop_to_uid((uid_t)as_uid) != 0) return 3;
+            printf("ROOTDIAG_PATHS as_uid=%ld uid=%d euid=%d\n",
+                   as_uid, (int)getuid(), (int)geteuid());
+        }
+        for (int i = first; i < argc; i++) check_path(argv[i]);
         return 0;
     }
     usage(argv[0]);
