@@ -32,7 +32,7 @@ The user confirmed **v1.4.29-fix1** was working perfectly (clean in Duck Detecto
 ## Status / canonical baseline
 
 - **Canonical known-good CM7 build: `v2.0.1` (versionCode 394, based on v1.4.29-fix12 + fix1 stealth/handoff).**
-- **Current build: `v2.0.10` (versionCode 403) — late-injection banking fix + secure CI signing:**
+- **Current build: `v2.0.16` (versionCode 409) — faster handoff (adaptive late-load marker, combined SUSFS verify, skip redundant zygisk ensure):**
   - Restores KazeZygisk v1.4.29 defaults (removed forced `anonymous_memory=1` / `custom_linker=1` overrides) so a normal reboot + handoff uses late injection and banking apps open.
   - `amwait` now suppresses `ksud late-load`'s `am start com.kazesu.manager` entirely (no manager auto-launch/rearm race); `am force-stop` still passes through. The explicit **Repair KazeSU manager** button still restarts the manager.
   - SUSFS `sus_path` now also hides `/data/adb`, `/data/local/tmp/rebirthroot`, and `/data/local/tmp/ROOTED_FLAG` from non-allowlisted apps (auto-hardening + boot persistence).
@@ -229,8 +229,8 @@ Working directory: `/home/sppg-wasian/rebirthroot-fix29`
 ```sh
 cd /home/sppg-wasian/rebirthroot-fix29
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_CODE=403 \
-REBIRTH_VERSION_NAME=2.0.10 \
+REBIRTH_VERSION_CODE=409 \
+REBIRTH_VERSION_NAME=2.0.16 \
 REBIRTH_KEYSTORE_FILE=/home/sppg-wasian/.android/rebirth-release.p12 \
 REBIRTH_KEYSTORE_PASSWORD="$REBIRTH_KEYSTORE_PASSWORD" \
 REBIRTH_KEY_ALIAS=androiddebugkey \
@@ -254,7 +254,7 @@ Notes:
 - `/tmp/opencode` is a tight tmpfs quota; use `/home/sppg-wasian/tmp` for TMPDIR/Java tmp.
 - `local.properties` needs `sdk.dir=/home/sppg-wasian/android-sdk` (untracked; already present in canonical worktree).
 - Android SDK build-tools: `/home/sppg-wasian/android-sdk/build-tools/36.0.0/aapt2`
-- For future versions, increment versionCode above 403 and use a new versionName; keep v1.4.29 base unless user says otherwise.
+- For future versions, increment versionCode above 409 and use a new versionName; keep v1.4.29 base unless user says otherwise.
 
 ## Diagnostics / validation
 

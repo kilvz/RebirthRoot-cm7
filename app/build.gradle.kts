@@ -21,8 +21,8 @@ android {
         applicationId = "com.rebirthroot"
         minSdk = 30
         targetSdk = 36
-        versionCode = 408
-        versionName = "2.0.15"
+        versionCode = 409
+        versionName = "2.0.16"
 
         // CI overrides these from the release tag or workflow inputs; local builds
         // keep the defaults above. Release builds in CI must use the release

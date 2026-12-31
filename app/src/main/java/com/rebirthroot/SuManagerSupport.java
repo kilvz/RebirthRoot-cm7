@@ -228,22 +228,45 @@ final class SuManagerSupport {
         // Touch both the legacy tmp marker and one inside a world-writable
         // app-cache subdir, so the app can poll for completion directly without
         // another root shell (SELinux is enforcing by the time late-load ends).
-        // Wait for the late-load process itself to finish (manager restart) and
-        // give KazeZygisk's detached zygote/system_server attach tracers time to
-        // finish before hardening reloads the SUSFS guard LKM / labels the work
-        // dir; otherwise hardening races the live attach and can kill system_server.
-        s.append("printf '%s\\n' '#!/system/bin/sh' ")
-                .append("'LOADER_PID=$PPID' ")
-                .append("'i=0' ")
-                .append("'while [ $i -lt 50 ]; do' ")
-                .append("'  kill -0 \"$LOADER_PID\" 2>/dev/null || break' ")
-                .append("'  sleep 0.1' ")
-                .append("'  i=$((i+1))' ")
-                .append("'done' ")
-                .append("'sleep 3' ")
-                .append("'touch /data/local/tmp/rebirthroot/late-load-done' ")
-                .append(shellQuote("touch " + cacheDir + "/rebirth_late/late-load-done"))
-                .append(" > /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
+        // Wait for the late-load process itself to finish, then wait (bounded)
+        // for KazeZygisk to report fully_active + zygote_injected and no attach
+        // tracer, with a short settle. Falls back to the old fixed window if
+        // status is unavailable or KazeZygisk is intentionally disabled, so
+        // hardening never races an in-progress zygote/system_server attach.
+        s.append("cat > /data/adb/boot-completed.d/rebirth_late_marker.sh <<'MARKER_SCRIPT'\n");
+        s.append("#!/system/bin/sh\n");
+        s.append("LOADER_PID=$PPID\n");
+        s.append("i=0\n");
+        s.append("while [ $i -lt 50 ]; do\n");
+        s.append("  kill -0 \"$LOADER_PID\" 2>/dev/null || break\n");
+        s.append("  sleep 0.1\n");
+        s.append("  i=$((i+1))\n");
+        s.append("done\n");
+        s.append("KSUD=/data/adb/ksud\n");
+        s.append("[ -x \"$KSUD\" ] || KSUD=/data/adb/ksu/bin/ksud\n");
+        s.append("[ -x \"$KSUD\" ] || KSUD=/data/local/tmp/rebirthroot/ksud\n");
+        s.append("j=0\n");
+        s.append("while [ $j -lt 25 ]; do\n");
+        s.append("  ST=\n");
+        s.append("  [ -n \"$KSUD\" ] && ST=$(timeout 1 \"$KSUD\" kazezygisk status 2>/dev/null)\n");
+        s.append("  if echo \"$ST\" | grep -q '\"fully_active\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":true'; then\n");
+        s.append("    if ! ps -A -o NAME,ARGS 2>/dev/null | grep -qE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace '; then\n");
+        s.append("      break\n");
+        s.append("    fi\n");
+        s.append("  fi\n");
+        s.append("  if echo \"$ST\" | grep -q '\"enabled\":false' && [ $j -ge 5 ]; then\n");
+        s.append("    break\n");
+        s.append("  fi\n");
+        s.append("  if [ -z \"$ST\" ] && [ $j -ge 5 ]; then\n");
+        s.append("    break\n");
+        s.append("  fi\n");
+        s.append("  sleep 0.1\n");
+        s.append("  j=$((j+1))\n");
+        s.append("done\n");
+        s.append("if [ $j -lt 10 ]; then sleep 1; else sleep 0.3; fi\n");
+        s.append("touch /data/local/tmp/rebirthroot/late-load-done\n");
+        s.append("touch ").append(shellQuote(cacheDir + "/rebirth_late/late-load-done")).append("\n");
+        s.append("MARKER_SCRIPT\n");
         s.append("chmod 755 /data/adb/boot-completed.d/rebirth_late_marker.sh 2>/dev/null\n");
         if (cleanupKazeZygisk) {
             s.append("if ! ps -A 2>/dev/null | grep -qi kazezygisk; then\n");

@@ -265,15 +265,19 @@ public class MainActivity extends AppCompatActivity {
     private static final String KAZEZYGISK_WAIT_SCRIPT =
             "ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
             + "i=0\n"
-            + "while [ $i -lt 16 ]; do\n"
+            + "while [ $i -lt 32 ]; do\n"
             + "  if echo \"$ST\" | grep -q '\"fully_active\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":true'; then break; fi\n"
-            + "  if [ $((i % 6)) -eq 5 ] && echo \"$ST\" | grep -q '\"enabled\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":false'; then\n"
+            + "  if [ $((i % 12)) -eq 11 ] && echo \"$ST\" | grep -q '\"enabled\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":false'; then\n"
             + "    \"$KSUD\" kazezygisk rearm >/dev/null 2>&1\n"
             + "  fi\n"
-            + "  sleep 0.5\n"
+            + "  sleep 0.25\n"
             + "  i=$((i+1))\n"
             + "  ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n"
             + "done\n"
+            + "ACTIVE=0; ZYGOTE=0\n"
+            + "echo \"$ST\" | grep -q '\"fully_active\":true' && ACTIVE=1\n"
+            + "echo \"$ST\" | grep -q '\"zygote_injected\":true' && ZYGOTE=1\n"
+            + "echo \"KAZEZYGISK_STATE=active=${ACTIVE} zygote=${ZYGOTE}\"\n"
             + "echo \"kazezygisk: $(echo \"$ST\" | tr -d '\\n ' | cut -c1-160)\"\n";
 
     /**
@@ -375,6 +379,8 @@ public class MainActivity extends AppCompatActivity {
         s.append("setenforce 1 2>&1\n");
         s.append("echo \"enforce=$(getenforce)\"\n");
         s.append("ls -ldZ /data/system/kazezygisk 2>&1\n");
+        s.append("echo \"VERIFY_SUSFS=$(\"$KSUD\" susfs status 2>/dev/null)\"\n");
+        s.append("echo \"VERIFY_ENFORCE=$(getenforce 2>/dev/null)\"\n");
         s.append(SuManagerSupport.lockStagingDirCommand());
         s.append("echo SUSFS_HARDEN_DONE\n");
         return s.toString();
@@ -2233,6 +2239,28 @@ public class MainActivity extends AppCompatActivity {
         return out;
     }
 
+    private static boolean verifySusfsLines(String out) {
+        if (out == null) return false;
+        String lower = out.toLowerCase(Locale.US);
+        return lower.contains("verify_susfs=true")
+                && out.contains("VERIFY_ENFORCE=Enforcing");
+    }
+
+    private boolean verifySusfsActive(String ksudPath, String hardeningOut) {
+        if (verifySusfsLines(hardeningOut)) return true;
+        return verifySusfsActive(ksudPath);
+    }
+
+    private static boolean isKazeZygiskFresh(String hardeningOut) {
+        if (hardeningOut == null) return false;
+        int idx = hardeningOut.lastIndexOf("KAZEZYGISK_STATE=");
+        if (idx < 0) return false;
+        int end = hardeningOut.indexOf('\n', idx);
+        String line = end < 0 ? hardeningOut.substring(idx)
+                : hardeningOut.substring(idx, end);
+        return line.contains("active=1") && line.contains("zygote=1");
+    }
+
     private boolean verifySusfsActive(String ksudPath) {
         try {
             String script = SuManagerSupport.ksudPrelude(ksudPath)
@@ -2913,7 +2941,7 @@ public class MainActivity extends AppCompatActivity {
                                     + (SystemClock.elapsedRealtime() - hStart) + "ms");
                     long vStart = SystemClock.elapsedRealtime();
                     boolean susfsVerified = kazeSu && "susfs".equals(hardeningMode)
-                            && verifySusfsActive(ksudPath);
+                            && verifySusfsActive(ksudPath, hardeningOut);
                     if (kazeSu && "susfs".equals(hardeningMode)) {
                         appendHandoffLogLine(handoffStart, "handoff",
                                 "SUSFS verify=" + susfsVerified + " in "
@@ -2927,7 +2955,7 @@ public class MainActivity extends AppCompatActivity {
                         String retryOut = applyHardeningNow(hardeningMode, ksudPath, true, kind,
                                 line -> appendHandoffLogLine(handoffStart, "harden-retry", line));
                         hardeningOut = hardeningOut + "\n--- SUSFS retry ---\n" + retryOut;
-                        if (!verifySusfsActive(ksudPath)) {
+                        if (!verifySusfsActive(ksudPath, hardeningOut)) {
                             hardeningOut = hardeningOut + "\nSUSFS_VERIFY_FAILED";
                             appendHandoffLogLine(handoffStart, "handoff",
                                     "SUSFS verification still failed after retry");
@@ -2989,7 +3017,17 @@ public class MainActivity extends AppCompatActivity {
                 // service is retired (the engine is the only root transport that
                 // still works at this point; /system/bin/su is not visible from
                 // the app and the legacy TCP root-shell socket is stale).
-                if (hardened && kazeSu) runKazeZygiskEnsureBlocking(ksudPath);
+                if (hardened && kazeSu) {
+                    if (isKazeZygiskFresh(hardeningOut)) {
+                        appendHandoffLogLine(handoffStart, "handoff",
+                                "zygisk ensure skipped — hardening confirmed active+injected+fresh sus_path");
+                        writeHandoffLogFile("[" + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                                .format(new java.util.Date())
+                                + "] zygisk-ensure: skipped (hardening confirmed active+injected+fresh)\n", true);
+                    } else {
+                        runKazeZygiskEnsureBlocking(ksudPath);
+                    }
+                }
                 engine.retireEngine();
             }
             final String finalLog;
