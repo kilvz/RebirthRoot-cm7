@@ -217,12 +217,8 @@ public class MainActivity extends AppCompatActivity {
         s.append("if [ -z \"$KSUD\" ]; then echo 'HARDEN: no ksud found'; exit 0; fi\n");
         s.append("mkdir -p /data/local/tmp/rebirthroot 2>/dev/null\n");
         s.append(SuManagerSupport.lockStagingDirCommand());
-        s.append("# Manual mode: stop SUSFS and its sus_path hook, then hide by SELinux label.\n");
-        s.append("\"$KSUD\" susfs autoload disable >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs module remove >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs unload >/dev/null 2>&1\n");
+        s.append("# Manual mode: hide by SELinux label. Never unload/clear an already\n");
+        s.append("# active SUSFS guard or its sus_paths from this button.\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
         s.append("\"$KSUD\" feature set avc_spoof 0 2>&1\n");
@@ -234,11 +230,18 @@ public class MainActivity extends AppCompatActivity {
             s.append("else\n");
             s.append("  echo kazezygisk_already_enabled\n");
             s.append("fi\n");
+            s.append(KAZEZYGISK_WAIT_SCRIPT);
         }
         s.append("\n");
         s.append("# keystore_data_file denies untrusted apps getattr(), hiding the work dir.\n");
         s.append("if [ -d /data/system/kazezygisk ]; then\n");
+        s.append("  chown system:system /data/system/kazezygisk 2>/dev/null\n");
         s.append("  chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1\n");
+        s.append("  chmod 555 /data/system/kazezygisk\n");
+        s.append("  chmod 444 /data/system/kazezygisk/module.prop /data/system/kazezygisk/config.prop /data/system/kazezygisk/quarantine 2>/dev/null\n");
+        s.append("fi\n");
+        s.append("if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
+        s.append("  \"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
         s.append("fi\n");
         s.append("mkdir -p /data/adb/modules/kazezygisk_hide\n");
         s.append("rm -f /data/adb/modules/kazezygisk_hide/post-fs-data.sh \\\n");
@@ -310,21 +313,23 @@ public class MainActivity extends AppCompatActivity {
 
     private static void appendSusfsHardenCore(StringBuilder s, String guardModulePath,
                                               boolean ensureZygisk) {
-        s.append("# Restore the proven v1.4.12 SUSFS setup order.\n");
-        s.append("\"$KSUD\" susfs autoload disable 2>&1\n");
-        s.append("\"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1\n");
-        s.append("\"$KSUD\" susfs module remove 2>&1\n");
+        s.append("# Load the guard LKM only when SUSFS is not already active. Never\n");
+        s.append("# unload the active guard or clear existing sus_paths: repeated\n");
+        s.append("# unload/insmod has coincided with device reboots.\n");
         s.append("if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
-        s.append("  \"$KSUD\" susfs unload 2>&1\n");
+        s.append("  echo SUSFS_ALREADY_ACTIVE\n");
+        s.append("else\n");
+        s.append("  \"$KSUD\" susfs autoload disable >/dev/null 2>&1 || true\n");
+        s.append("  \"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n");
+        s.append("  \"$KSUD\" susfs module remove >/dev/null 2>&1 || true\n");
+        s.append("  \"$KSUD\" insmod \"$LKM\" 2>&1\n");
+        s.append("  i=0\n");
+        s.append("  while [ $i -lt 25 ]; do\n");
+        s.append("    \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n");
+        s.append("    sleep 0.2\n");
+        s.append("    i=$((i+1))\n");
+        s.append("  done\n");
         s.append("fi\n");
-        s.append("\"$KSUD\" insmod \"$LKM\" 2>&1\n");
-        s.append("i=0\n");
-        s.append("while [ $i -lt 25 ]; do\n");
-        s.append("  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n");
-        s.append("  sleep 0.2\n");
-        s.append("  i=$((i+1))\n");
-        s.append("done\n");
         s.append("\"$KSUD\" susfs status 2>&1\n");
         // Stealth hides the manager flag from KazeSU itself (UI shows Not installed).
         s.append("if [ \"$(cat /data/adb/ksu/stealth 2>/dev/null)\" != \"0\" ]; then \"$KSUD\" stealth disable 2>&1; fi\n");
@@ -340,11 +345,9 @@ public class MainActivity extends AppCompatActivity {
         }
         s.append(KAZEZYGISK_WAIT_SCRIPT);
         s.append("\n");
-        // Keep the v1.4.29-equivalent single sus_path entry, and add it only AFTER
-        // KazeZygisk has finished bootstrapping: every `kazezygisk on`/rearm/start
-        // recreates /data/system/kazezygisk, which makes an earlier sus_path entry
-        // stale and leaves the folder visible to apps (banking RASP crash).
-        s.append("\"$KSUD\" susfs add-sus-path /data/system/kazezygisk 2>&1\n");
+        // Add a fresh sus_path only AFTER KazeZygisk has finished bootstrapping:
+        // every `kazezygisk on`/rearm/start recreates /data/system/kazezygisk,
+        // which makes an earlier entry stale and leaves the folder visible.
         s.append(KAZEZYGISK_HIDE_SCRIPT);
         s.append("\n");
         s.append("# Persist the patched LKM load + sus_path at boot via a KazeSU module.\n");
@@ -355,8 +358,8 @@ public class MainActivity extends AppCompatActivity {
         s.append("cat > /data/adb/modules/kazezygisk_hide/module.prop <<'PROP'\n");
         s.append("id=kazezygisk_hide\nname=KazeZygisk SUSFS hide\nversion=v2\nversionCode=2\nauthor=RebirthRoot\ndescription=Load patched KazeSU guard LKM and hide /data/system/kazezygisk with sus_path\nPROP\n");
         s.append("cat > /data/adb/modules/kazezygisk_hide/post-fs-data.sh <<'SVC'\n");
-        s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" susfs unload >> \"$LOG\" 2>&1\nfi\n\"$KSUD\" insmod ");
-        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n{\n");
+        s.append("#!/system/bin/sh\nLOG=/data/adb/modules/kazezygisk_hide/load.log\nKSUD=/data/adb/ksu/bin/ksud\n[ -x \"$KSUD\" ] || KSUD=/data/adb/ksud\n[ -x \"$KSUD\" ] || KSUD=$(find /data/app -path '*/com.kazesu.manager*/lib/arm64/libksud.so' 2>/dev/null | head -1)\n[ -z \"$KSUD\" ] && exit 0\n\"$KSUD\" susfs autoload disable >/dev/null 2>&1\nif ! \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n  \"$KSUD\" insmod ");
+        s.append(guardModulePath).append(" >> \"$LOG\" 2>&1\nfi\ni=0\nwhile [ $i -lt 25 ]; do\n  \"$KSUD\" susfs status 2>/dev/null | grep -qi true && break\n  sleep 0.2\n  i=$((i+1))\ndone\n{\n");
         s.append(KAZEZYGISK_WAIT_SCRIPT);
         s.append(KAZEZYGISK_HIDE_SCRIPT);
         s.append("} >> \"$LOG\" 2>&1\nSVC\n");
@@ -382,7 +385,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("fi\n");
         s.append("if [ ! -s \"$LKM\" ]; then\n");
         s.append("  echo 'SUSFS_HARDEN: patched LKM missing'\n");
-        s.append("  echo SUSFS_HARDEN_DONE\n");
+        s.append("  echo SUSFS_HARDEN_FAILED\n");
         s.append("  exit 0\n");
         s.append("fi\n");
         appendSusfsHardenCore(s, guardModulePath, ensureZygisk);
@@ -392,7 +395,11 @@ public class MainActivity extends AppCompatActivity {
         s.append("echo \"VERIFY_SUSFS=$(\"$KSUD\" susfs status 2>/dev/null)\"\n");
         s.append("echo \"VERIFY_ENFORCE=$(getenforce 2>/dev/null)\"\n");
         s.append(SuManagerSupport.lockStagingDirCommand());
-        s.append("echo SUSFS_HARDEN_DONE\n");
+        s.append("if \"$KSUD\" susfs status 2>/dev/null | grep -qi true && [ \"$(getenforce 2>/dev/null)\" = \"Enforcing\" ]; then\n");
+        s.append("  echo SUSFS_HARDEN_DONE\n");
+        s.append("else\n");
+        s.append("  echo SUSFS_HARDEN_FAILED\n");
+        s.append("fi\n");
         return s.toString();
     }
 
@@ -407,7 +414,11 @@ public class MainActivity extends AppCompatActivity {
             "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
             "echo development_settings_enabled=$(settings get global development_settings_enabled)\n" +
             "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
-            "echo ADB_OFF_DONE\n";
+            "if [ \"$(settings get global adb_enabled)\" = \"0\" ] && [ \"$(settings get global adb_wifi_enabled)\" = \"0\" ] && [ \"$(settings get global development_settings_enabled)\" = \"0\" ]; then\n" +
+            "  echo ADB_OFF_DONE\n" +
+            "else\n" +
+            "  echo ADB_OFF_FAILED\n" +
+            "fi\n";
 
     private static final String ADB_ON_SCRIPT =
             "settings put global development_settings_enabled 1\n" +
@@ -420,7 +431,11 @@ public class MainActivity extends AppCompatActivity {
             "echo adb_enabled=$(settings get global adb_enabled)\n" +
             "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled)\n" +
             "echo persist.sys.usb.config=$(getprop persist.sys.usb.config)\n" +
-            "echo ADB_ON_DONE\n";
+            "if [ \"$(settings get global adb_enabled)\" = \"1\" ] && [ \"$(settings get global adb_wifi_enabled)\" = \"1\" ] && [ \"$(settings get global development_settings_enabled)\" = \"1\" ]; then\n" +
+            "  echo ADB_ON_DONE\n" +
+            "else\n" +
+            "  echo ADB_ON_FAILED\n" +
+            "fi\n";
 
     private String suManagerId = "auto";
     private String suCustomPackage = "";
@@ -2793,15 +2808,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("  echo '## already active; keeping late injection (no on/rearm)'\n");
         s.append("  ACTIVE=1\n");
         s.append("else\n");
-        s.append("  echo '## clear susfs/sus_path'\n");
-        s.append("  \"$KSUD\" susfs autoload disable 2>&1 || true\n");
-        s.append("  \"$KSUD\" susfs config set auto_start_enabled false >/dev/null 2>&1 || true\n");
-        s.append("  \"$KSUD\" susfs config set sus_paths '' >/dev/null 2>&1 || true\n");
-        s.append("  if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
-        s.append("    \"$KSUD\" susfs unload 2>&1 || true\n");
-        s.append("  else\n");
-        s.append("    echo susfs_not_loaded\n");
-        s.append("  fi\n");
+        s.append("  echo '## keep current SUSFS/sus_path while attaching (no unload)'\n");
         s.append("  echo '## allow zygote/system_server to dlopen kazezygisk libs'\n");
         s.append("  [ -d /data/system/kazezygisk ] && chcon u:object_r:system_file:s0 /data/system/kazezygisk 2>&1 || true\n");
         s.append("  echo '## guard clear'\n");
@@ -2816,7 +2823,7 @@ public class MainActivity extends AppCompatActivity {
         s.append("  while [ $i -lt 150 ]; do\n");
         s.append("    ST=$(\"$KSUD\" kazezygisk status 2>/dev/null)\n");
         s.append("    TR=$(ps -A -o NAME,ARGS 2>/dev/null | grep -cE '^kazezygisk-ptrace(32|64)?[[:space:]].* trace ' || true)\n");
-        s.append("    if echo \"$ST\" | grep -q '\"fully_active\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n");
+        s.append("    if echo \"$ST\" | grep -q '\"fully_active\":true' && echo \"$ST\" | grep -q '\"zygote_injected\":true' && [ \"$TR\" = \"0\" ]; then break; fi\n");
         s.append("    sleep 0.2\n");
         s.append("    i=$((i+1))\n");
         s.append("  done\n");
@@ -2847,13 +2854,18 @@ public class MainActivity extends AppCompatActivity {
             s.append("  echo \"enforce=$(getenforce)\"\n");
             s.append("  \"$KSUD\" susfs status 2>&1\n");
             s.append("  ls -ldZ /data/system/kazezygisk 2>&1\n");
-            s.append("  if \"$KSUD\" susfs status 2>/dev/null | grep -qi true; then\n");
+            s.append("  if \"$KSUD\" susfs status 2>/dev/null | grep -qi true && [ \"$(getenforce 2>/dev/null)\" = \"Enforcing\" ]; then\n");
             s.append("    echo SUSFS_HARDEN_DONE\n");
             s.append("  else\n");
             s.append("    echo KAZEZYGISK_REPAIR_SUSFS_FAILED\n");
             s.append("  fi\n");
         } else {
-            s.append("  [ -d /data/system/kazezygisk ] && chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1 || true\n");
+            s.append("  if [ -d /data/system/kazezygisk ]; then\n");
+            s.append("    chown system:system /data/system/kazezygisk 2>/dev/null\n");
+            s.append("    chcon u:object_r:keystore_data_file:s0 /data/system/kazezygisk 2>&1 || true\n");
+            s.append("    chmod 555 /data/system/kazezygisk\n");
+            s.append("    chmod 444 /data/system/kazezygisk/module.prop /data/system/kazezygisk/config.prop /data/system/kazezygisk/quarantine 2>/dev/null\n");
+            s.append("  fi\n");
         }
         s.append("fi\n");
         s.append(SuManagerSupport.lockStagingDirCommand());
