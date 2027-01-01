@@ -6,7 +6,7 @@ with exact device/kernel profiles for the **TECNO Camon 40 Pro 5G** (`TECNO-CM7`
 [xplicit-dev/RebirthRoot](https://github.com/xplicit-dev/RebirthRoot).
 
 - Repo: <https://github.com/kilvz/RebirthRoot-cm7>
-- Latest release: **v2.0.16** (versionCode 409) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
+- Latest release: **v2.0.17** (versionCode 410) — see [Releases](https://github.com/kilvz/RebirthRoot-cm7/releases)
 - Release APK asset is prefixed `00-` (`00-RebirthRoot-cm7.apk`) so GitHub shows it first in the asset list.
 - KazeSU fork (CM7 LKM/stealth work): <https://github.com/kilvz/KazeSU/releases>
 - Official upstream KazeSU manager for X6880: <https://github.com/KazeSU/KazeSU/releases/tag/v1.0.2>
@@ -248,7 +248,7 @@ cp exploit/root_payload app/src/main/assets/root_payload
 
 # Release APK (current version)
 TMPDIR=/home/sppg-wasian/tmp \
-REBIRTH_VERSION_NAME=2.0.16 REBIRTH_VERSION_CODE=409 \
+REBIRTH_VERSION_NAME=2.0.17 REBIRTH_VERSION_CODE=410 \
 JAVA_HOME=/path/to/jdk-21 \
 JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/home/sppg-wasian/tmp" \
 ./gradlew :app:assembleRelease --no-daemon
@@ -265,11 +265,11 @@ filesystem (not the small `/tmp` tmpfs) for Gradle/NDK builds.
 
 ## Releases
 
-Latest release: **v2.0.16** (versionCode 409). Only the latest release/tag is kept visible.
+Latest release: **v2.0.17** (versionCode 410). Only the latest release/tag is kept visible.
 The APK asset is named `00-RebirthRoot-cm7.apk` so GitHub's alphabetical asset list shows it
 first. Release assets currently include:
 
-- `00-RebirthRoot-cm7.apk` — RebirthRoot v2.0.16
+- `00-RebirthRoot-cm7.apk` — RebirthRoot v2.0.17
 - `android12-5.10_kernelsu.ko`, `android12-5.10_susfs_guard_lkm.ko` — X6880 5.10 KazeSU/SUSFS LKMs
 - `android14-6.1_kernelsu.ko`, `android14-6.1_kernelsu_bakasu.ko`,
   `android14-6.1_susfs_guard_lkm.ko` — CM7 6.1 LKMs (unchanged known-good hashes)

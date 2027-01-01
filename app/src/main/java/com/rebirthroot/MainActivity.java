@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -15,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.SpannableStringBuilder;
@@ -47,6 +49,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -64,6 +67,7 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -165,9 +169,13 @@ public class MainActivity extends AppCompatActivity {
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private boolean updateChecking;
     private boolean updateAvailable;
+    private boolean updateDownloading;
     private String updateTag = "";
     private String updateDetailText = "";
     private String updateDownloadUrl = "";
+    private String updateSha256Url = "";
+    private String updateProgressText = "";
+    private String updateDownloadedTag = "";
     private String updateReleaseUrl = REPO_URL;
     private boolean hardeningBusy;
     private boolean autoHardening = true;
@@ -875,10 +883,7 @@ public class MainActivity extends AppCompatActivity {
         b.btnAboutGithub.setOnClickListener(v ->
                 openUrl(REPO_URL));
         b.btnCheckUpdate.setOnClickListener(v -> checkForUpdates(true));
-        b.btnUpdateDownload.setOnClickListener(v -> {
-            String target = updateDownloadUrl.isEmpty() ? updateReleaseUrl : updateDownloadUrl;
-            openUrl(target);
-        });
+        b.btnUpdateDownload.setOnClickListener(v -> handleUpdateDownloadClick());
         b.btnUpdateRelease.setOnClickListener(v -> openUrl(updateReleaseUrl));
         b.btnUpdateDismiss.setOnClickListener(v -> dismissUpdate());
         b.btnDeviceSurvey.setOnClickListener(v -> collectDeviceSurvey());
@@ -959,13 +964,16 @@ public class MainActivity extends AppCompatActivity {
         final String releaseUrl;
         final String apkUrl;
         final String apkName;
+        final String shaUrl;
 
-        UpdateInfo(String tag, String name, String releaseUrl, String apkUrl, String apkName) {
+        UpdateInfo(String tag, String name, String releaseUrl, String apkUrl,
+                   String apkName, String shaUrl) {
             this.tag = tag;
             this.name = name;
             this.releaseUrl = releaseUrl;
             this.apkUrl = apkUrl;
             this.apkName = apkName;
+            this.shaUrl = shaUrl;
         }
     }
 
@@ -998,17 +1006,27 @@ public class MainActivity extends AppCompatActivity {
                 }
                 prefs.edit().putLong("update_last_check_at", System.currentTimeMillis()).apply();
                 if (isNewerVersionTag(info.tag, BuildConfig.VERSION_NAME)) {
+                    if (!info.tag.equals(updateTag)) {
+                        updateDownloadedTag = "";
+                        updateProgressText = "";
+                        try {
+                            File old = updateApkFile();
+                            if (old.exists()) old.delete();
+                        } catch (Throwable ignored) {}
+                    }
                     updateAvailable = true;
                     updateTag = info.tag;
                     updateReleaseUrl = info.releaseUrl;
                     updateDownloadUrl = info.apkUrl;
+                    updateSha256Url = info.shaUrl;
                     String nameLine = (info.name.isEmpty() || info.name.equals(info.tag))
                             ? "" : "\nRelease: " + info.name;
                     String apkLine = info.apkUrl.isEmpty()
                             ? "" : "\nAPK asset: " + info.apkName;
                     updateDetailText = "Installed: " + BuildConfig.VERSION_NAME
                             + " (" + BuildConfig.VERSION_CODE + ")\nLatest: " + info.tag
-                            + nameLine + apkLine + "\nTap Download APK to update.";
+                            + nameLine + apkLine
+                            + (info.apkUrl.isEmpty() ? "\nTap Open release." : "\nTap Download update to install in-app.");
                     if (manual) prefs.edit().remove("update_dismissed_tag").apply();
                     renderUpdateCard();
                     if (manual && b.updateCard.getVisibility() != View.VISIBLE) {
@@ -1019,6 +1037,9 @@ public class MainActivity extends AppCompatActivity {
                     updateTag = "";
                     updateDetailText = "";
                     updateDownloadUrl = "";
+                    updateSha256Url = "";
+                    updateProgressText = "";
+                    updateDownloadedTag = "";
                     renderUpdateCard();
                     if (manual) {
                         Toast.makeText(this, "RebirthRoot is up to date", Toast.LENGTH_SHORT).show();
@@ -1036,9 +1057,208 @@ public class MainActivity extends AppCompatActivity {
         boolean show = updateAvailable && !updateTag.isEmpty() && !dismissed;
         b.updateCard.setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) return;
-        b.updateStatus.setText("Update available: " + updateTag);
-        b.updateDetail.setText(updateDetailText);
-        b.btnUpdateDownload.setText(updateDownloadUrl.isEmpty() ? "Open release" : "Download APK");
+        b.updateStatus.setText(updateDownloading
+                ? "Downloading update: " + updateTag
+                : "Update available: " + updateTag);
+        b.updateDetail.setText(updateDetailText
+                + (updateProgressText.isEmpty() ? "" : "\n" + updateProgressText));
+        if (updateDownloading) {
+            b.btnUpdateDownload.setEnabled(false);
+            b.btnUpdateDownload.setText("Downloading…");
+        } else {
+            b.btnUpdateDownload.setEnabled(true);
+            File apk = updateApkFile();
+            boolean ready = !updateTag.isEmpty()
+                    && updateTag.equals(updateDownloadedTag)
+                    && apk.isFile() && apk.length() > 1024;
+            b.btnUpdateDownload.setText(ready ? "Install update"
+                    : (updateDownloadUrl.isEmpty() ? "Open release" : "Download update"));
+        }
+    }
+
+    private File updateApkFile() {
+        File dir = new File(getCacheDir(), "updates");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, "RebirthRoot-cm7-update.apk");
+    }
+
+    private void handleUpdateDownloadClick() {
+        if (updateDownloading) return;
+        if (updateDownloadUrl.isEmpty()) {
+            openUrl(updateReleaseUrl);
+            return;
+        }
+        File apk = updateApkFile();
+        if (!updateTag.isEmpty() && updateTag.equals(updateDownloadedTag)
+                && apk.isFile() && apk.length() > 1024) {
+            installUpdateApk(apk);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this,
+                    "Allow RebirthRoot to install unknown apps, then tap Download update again",
+                    Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Throwable ignored) {}
+            return;
+        }
+        startUpdateDownload(apk);
+    }
+
+    private void startUpdateDownload(final File target) {
+        updateDownloading = true;
+        updateProgressText = "Downloading…";
+        renderUpdateCard();
+        final String url = updateDownloadUrl;
+        final String shaUrl = updateSha256Url;
+        final String tag = updateTag;
+        updateExecutor.execute(() -> {
+            File part = new File(target.getParentFile(), target.getName() + ".part");
+            try {
+                String expected = null;
+                if (!shaUrl.isEmpty()) {
+                    expected = fetchSha256(shaUrl);
+                    if (expected == null) throw new Exception("checksum unavailable");
+                }
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                if (part.exists()) part.delete();
+                HttpURLConnection conn = openHttp(url, 15000, 30000);
+                long total = conn.getContentLengthLong();
+                long done = 0;
+                long lastPost = 0;
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(part)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        digest.update(buf, 0, n);
+                        done += n;
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastPost >= 300) {
+                            lastPost = now;
+                            final int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
+                            final long doneKb = done / 1024;
+                            main.post(() -> {
+                                if (!updateDownloading) return;
+                                updateProgressText = pct >= 0
+                                        ? "Downloading… " + pct + "%"
+                                        : "Downloading… " + doneKb + " KB";
+                                renderUpdateCard();
+                            });
+                        }
+                    }
+                    out.getFD().sync();
+                } finally {
+                    conn.disconnect();
+                }
+                String actual = hex(digest.digest());
+                if (expected != null && !expected.equalsIgnoreCase(actual)) {
+                    throw new Exception("SHA-256 mismatch");
+                }
+                if (target.exists()) target.delete();
+                if (!part.renameTo(target)) {
+                    throw new Exception("could not finalize download");
+                }
+                PackageInfo pi = getPackageManager().getPackageArchiveInfo(
+                        target.getAbsolutePath(), 0);
+                if (pi == null || !getPackageName().equals(pi.packageName)) {
+                    target.delete();
+                    throw new Exception("downloaded file is not a RebirthRoot APK");
+                }
+                final File apk = target;
+                main.post(() -> {
+                    updateDownloading = false;
+                    updateProgressText = "";
+                    updateDownloadedTag = tag;
+                    renderUpdateCard();
+                    Toast.makeText(this, "Update downloaded — opening installer",
+                            Toast.LENGTH_SHORT).show();
+                    installUpdateApk(apk);
+                });
+            } catch (Throwable t) {
+                try { if (part.exists()) part.delete(); } catch (Throwable ignored) {}
+                final String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+                main.post(() -> {
+                    updateDownloading = false;
+                    updateProgressText = "";
+                    renderUpdateCard();
+                    Toast.makeText(this, "Update download failed: " + msg,
+                            Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void installUpdateApk(File apk) {
+        try {
+            Uri uri = FileProvider.getUriForFile(this,
+                    getPackageName() + ".updates", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Could not open installer: " + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String hex(byte[] data) {
+        StringBuilder sb = new StringBuilder(data.length * 2);
+        for (byte b : data) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static HttpURLConnection openHttp(String url, int connectMs, int readMs)
+            throws Exception {
+        String current = url;
+        for (int i = 0; i < 8; i++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("Accept", "application/octet-stream");
+            conn.setRequestProperty("User-Agent", "RebirthRoot-cm7/" + BuildConfig.VERSION_NAME);
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.isEmpty()) break;
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            if (code != 200) {
+                conn.disconnect();
+                throw new Exception("HTTP " + code);
+            }
+            return conn;
+        }
+        throw new Exception("too many redirects");
+    }
+
+    private String fetchSha256(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = openHttp(url, 10000, 10000);
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null && sb.length() < 512) {
+                    sb.append(line).append('\n');
+                }
+            }
+            String first = sb.toString().trim().split("\\s+")[0].toLowerCase(Locale.ROOT);
+            return first.matches("[0-9a-f]{64}") ? first : null;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private void dismissUpdate() {
@@ -1073,6 +1293,7 @@ public class MainActivity extends AppCompatActivity {
             if (html.isEmpty()) html = REPO_URL;
             String apkUrl = "";
             String apkName = "";
+            String apkShaUrl = "";
             JSONArray assets = root.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
@@ -1088,8 +1309,21 @@ public class MainActivity extends AppCompatActivity {
                         apkName = assetName;
                     }
                 }
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) continue;
+                    String assetName = asset.optString("name", "");
+                    String assetUrl = asset.optString("browser_download_url", "");
+                    if (assetUrl.isEmpty()) continue;
+                    String lower = assetName.toLowerCase(Locale.ROOT);
+                    if ((!apkName.isEmpty() && assetName.equalsIgnoreCase(apkName + ".sha256"))
+                            || lower.endsWith(".apk.sha256")) {
+                        apkShaUrl = assetUrl;
+                        break;
+                    }
+                }
             }
-            return new UpdateInfo(tag, name, html, apkUrl, apkName);
+            return new UpdateInfo(tag, name, html, apkUrl, apkName, apkShaUrl);
         } catch (Throwable ignored) {
             return null;
         } finally {
@@ -2189,6 +2423,24 @@ public class MainActivity extends AppCompatActivity {
         return executeRootScriptStreaming(script, timeoutMs, sink, false);
     }
 
+    private void ensureEngineServiceForRoot() {
+        if (engine == null || engine.hasService()) return;
+        try {
+            if (!engine.hasShizukuBinder() || !engine.hasShizukuPermission()) return;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                engine.ensureBound();
+                return;
+            }
+            main.post(() -> {
+                if (!engine.hasService()) engine.ensureBound();
+            });
+            long deadline = SystemClock.elapsedRealtime() + 3500;
+            while (!engine.hasService() && SystemClock.elapsedRealtime() < deadline) {
+                try { Thread.sleep(50); } catch (InterruptedException ignored) { return; }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private String executeRootScriptStreaming(String script, int timeoutMs,
                                               java.util.function.Consumer<String> sink,
                                               boolean preferSu) {
@@ -2197,6 +2449,10 @@ public class MainActivity extends AppCompatActivity {
             boolean triedRoot = false;
             boolean triedSu = false;
             if (preferSu) {
+                // After a successful handoff the Shizuku engine service is retired
+                // once; manual Hardening-card actions need it rebound to run su
+                // from shell uid 2000 through KazeSU su_compat.
+                ensureEngineServiceForRoot();
                 // The engine service (shell uid) can run `su` through KazeSU su_compat
                 // and is the transport that still works right after late-load.
                 // /system/bin/su is not visible from the app process (error=2) and the
@@ -2388,6 +2644,7 @@ public class MainActivity extends AppCompatActivity {
                                      SuManagerSupport.ManagerKind kind,
                                      java.util.function.Consumer<String> sink) {
         try {
+            ensureEngineServiceForRoot();
             if (kind != SuManagerSupport.ManagerKind.KAZESU) {
                 String script = buildGenericHardenScript(
                         ksudPath, SuManagerSupport.supportsAvcSpoof(kind));
@@ -3036,7 +3293,13 @@ public class MainActivity extends AppCompatActivity {
             }
             main.post(() -> {
                 handoffInProgress = false;
-                if (nowLoaded) lastHandoffDurationMs = finalDuration;
+                if (nowLoaded) {
+                    lastHandoffDurationMs = finalDuration;
+                    rootDetected = true;
+                    rootConfirmed = true;
+                    rootSticky = true;
+                    if (kazeSu) suRootAvailable = true;
+                }
                 if (b != null && !finalLog.isEmpty()) {
                     b.handoffLiveLog.setText(finalLog);
                     b.handoffLiveLog.setVisibility(View.VISIBLE);
@@ -3345,6 +3608,7 @@ public class MainActivity extends AppCompatActivity {
 
     private String runViaSu(String cmd) {
         setRootTerminalTransport("su");
+        ensureEngineServiceForRoot();
         String raw = engine.runSuCommandBlocking(cmd);
         if (raw == null || raw.startsWith("SU_ERROR") || raw.startsWith("SU_TIMEOUT")
                 || raw.contains("engine service not connected")) {
