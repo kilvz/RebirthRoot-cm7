@@ -129,6 +129,46 @@ public class RebirthUserService extends IRebirthService.Stub {
     }
 
     @Override
+    public int getPwnPid() {
+        synchronized (lock) {
+            if (process != null && process.isAlive()) {
+                try {
+                    Object value = process.getClass().getMethod("pid").invoke(process);
+                    long pid = value instanceof Number ? ((Number) value).longValue() : -1;
+                    if (pid > 1 && pid <= Integer.MAX_VALUE) return (int) pid;
+                } catch (Throwable ignored) {}
+                int child = childPidFromProc();
+                if (child > 1) return child;
+            }
+        }
+        // Compatibility fallback for probe binaries that write a pid marker.
+        String marker = readText("/data/local/tmp/rebirthroot/pwn_stage.pid", 64).trim();
+        try {
+            return Integer.parseInt(marker);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static int childPidFromProc() {
+        try {
+            File[] tasks = new File("/proc/self/task").listFiles();
+            if (tasks == null) return -1;
+            for (File task : tasks) {
+                String children = readText(task.getAbsolutePath() + "/children", 256).trim();
+                if (children.isEmpty()) continue;
+                for (String token : children.split("\\s+")) {
+                    try {
+                        int pid = Integer.parseInt(token);
+                        if (pid > 1) return pid;
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    @Override
     public String runSuCommand(String command) {
         if (command == null || command.isEmpty()) return "SU_EMPTY";
         StringBuilder out = new StringBuilder();

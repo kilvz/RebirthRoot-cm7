@@ -38,6 +38,9 @@ public final class EngineManager {
     public static final String PAYLOAD_PATH = "/data/local/tmp/rebirthroot/root_payload";
     public static final String MARKER_PATH = "/data/local/tmp/ROOTED_FLAG";
     public static final String SU_HELPER_PATH = "/data/local/tmp/rebirthroot/rebirth_su";
+    public static final String SOCKET_HOLDER_PATH = "/data/local/tmp/rebirthroot/socket_holder";
+    public static final String SOCKET_HOLDER_ACTIVE_PATH =
+            "/data/local/tmp/rebirthroot/socket_holder.active";
     public static final String SUSFS_LKM_ASSET = "android14-6.1_susfs_guard_lkm.ko";
     public static final String SUSFS_LKM_PATH =
             "/data/local/tmp/rebirthroot/android14-6.1_susfs_guard_lkm.ko";
@@ -97,6 +100,7 @@ public final class EngineManager {
     private volatile boolean diagnosticsRunning;
     private volatile boolean prepareRunning;
     private volatile boolean ksuLoaded;
+    private volatile boolean socketHolderActive;
 
     private volatile boolean rootAchieved;
     private volatile boolean failed;
@@ -318,6 +322,7 @@ public final class EngineManager {
         phaseLine = "Waiting for engine service";
         lastError = null;
         starting = false;
+        socketHolderActive = false;
 
         if (service == null) {
             startRequested = true;
@@ -356,6 +361,7 @@ public final class EngineManager {
         stage2Started = false;
         attempt = -1;
         phaseLine = "Installing engine";
+        socketHolderActive = false;
         notifyUi();
 
         io.execute(() -> {
@@ -373,6 +379,7 @@ public final class EngineManager {
                             EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
+                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     actuallyStarted = current.startExploit(
                             EXPLOIT_PATH, PAYLOAD_PATH, pendingPasses, methodId);
                     if (!actuallyStarted) error = "Engine refused to start";
@@ -449,9 +456,13 @@ public final class EngineManager {
                 final int nowExit = current.getExitCode();
                 final boolean nowKsu = current.isKernelSuLoaded();
                 final String newIdentity = identity.isEmpty() ? current.getIdentity() : identity;
+                final String holderMarker = current.readMarker(SOCKET_HOLDER_ACTIVE_PATH);
+                final boolean nowSocketHolderActive = holderMarker != null
+                        && !holderMarker.trim().isEmpty();
                 main.post(() -> {
                     boolean changed = nowRunning != running || nowExit != exitCode
-                            || nowKsu != ksuLoaded;
+                            || nowKsu != ksuLoaded
+                            || nowSocketHolderActive != socketHolderActive;
                     if (!newLog.equals(logText)) {
                         logText = newLog;
                         changed = true;
@@ -464,6 +475,7 @@ public final class EngineManager {
                     running = nowRunning;
                     exitCode = nowExit;
                     ksuLoaded = nowKsu;
+                    socketHolderActive = nowSocketHolderActive;
                     if (changed) notifyUi();
                     pollInFlight.set(false);
                 });
@@ -586,6 +598,7 @@ public final class EngineManager {
                     installAsset(current, asset, EXPLOIT_PATH);
                     installAsset(current, "root_payload", PAYLOAD_PATH);
                     installAsset(current, "rebirth_su", SU_HELPER_PATH);
+                    installAsset(current, "socket_holder", SOCKET_HOLDER_PATH);
                     result = "Installed " + profile.id + " / "
                             + RootMethod.fromId(methodId).shortName
                             + ", root payload and SU helper under /data/local/tmp.\n" +
@@ -688,6 +701,18 @@ public final class EngineManager {
     }
 
     public boolean isKernelSuLoaded() { return ksuLoaded; }
+
+    public int getPwnPid() {
+        final IRebirthService current = service;
+        if (current == null) return -1;
+        try {
+            return current.getPwnPid();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    public boolean isSocketHolderActive() { return socketHolderActive; }
 
     public boolean checkKernelSuLoadedBlocking() {
         final IRebirthService current = service;
