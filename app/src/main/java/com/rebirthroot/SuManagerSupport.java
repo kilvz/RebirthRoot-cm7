@@ -513,8 +513,16 @@ final class SuManagerSupport {
                 }
             }
         } catch (Throwable t) {
-            output.writeBytes(("\nREBIRTH_SU_CLIENT_ERROR: " + t + "\n")
-                    .getBytes(StandardCharsets.UTF_8));
+            // The root-shell listener closes the connection as soon as the
+            // script finishes (it exits with the exploit stage), so the read
+            // after the last output line often fails with "Connection reset".
+            // If the script's own end marker already arrived, the script ran
+            // completely and the reset is not an error.
+            String got = new String(output.toByteArray(), StandardCharsets.UTF_8);
+            if (!got.contains("REBIRTH_SU_END") && !got.contains("REBIRTH_SU_LOADED")) {
+                output.writeBytes(("\nREBIRTH_SU_CLIENT_ERROR: " + t + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+            }
         } finally {
             try { socket.close(); } catch (Throwable ignored) {}
         }
